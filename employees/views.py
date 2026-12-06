@@ -41,7 +41,12 @@ def employee_detail(request, pk):
 @login_required
 @permission_required("employees.add_employee", raise_exception=True)
 def employee_create(request):
-    form = EmployeeForm(request.POST or None)
+    initial = None
+    if request.GET.get("scanner_code"):
+        # Prefill from what the scanner file says; HR still checks and completes every field.
+        initial = {"scanner_code": request.GET["scanner_code"], "first_name": request.GET.get("first_name", ""),
+                   "last_name": request.GET.get("last_name", "")}
+    form = EmployeeForm(request.POST or None, initial=initial)
     if request.method == "POST" and form.is_valid():
         employee = services.create_employee(request.user, form)
         messages.success(request, f"เพิ่มพนักงาน {employee} แล้ว")

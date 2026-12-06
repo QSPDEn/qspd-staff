@@ -11,5 +11,7 @@ urlpatterns = [
     path("audit/", core_views.audit_log, name="audit_log"),
     path("employees/", include("employees.urls")),
     path("imports/", include("attendance_import.urls")),
+    path("calendar/", include("company_calendar.urls")),
+    path("leave/", include("leave.urls")),
     path("admin/", admin.site.urls),
 ]

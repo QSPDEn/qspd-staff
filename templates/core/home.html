@@ -2,11 +2,13 @@
 {% block content %}
 <h1>QSPD Staff</h1>
 <div class="card">
-<p>ระยะ A: ทะเบียนพนักงานและการนำเข้าไฟล์จากเครื่องสแกนนิ้ว ยังไม่มีการคำนวณค่าจ้าง วันลา หรือ OT</p>
+<p>ระยะ A: ทะเบียนพนักงาน การนำเข้าไฟล์จากเครื่องสแกนนิ้ว ปฏิทินวันหยุด และใบลา ยังไม่มีการคำนวณค่าจ้างหรือ OT</p>
 <ul>
 {% if perms.employees.view_employee %}<li><a href="{% url 'employees:list' %}">ทะเบียนพนักงาน</a></li>{% endif %}
 {% if perms.attendance_import.add_importbatch %}<li><a href="{% url 'attendance_import:upload' %}">นำเข้าไฟล์จากเครื่องสแกน</a></li>{% endif %}
 {% if perms.attendance_import.resolve_importconflict %}<li><a href="{% url 'attendance_import:conflicts' %}">ข้อมูลนำเข้าที่ขัดแย้ง</a></li>{% endif %}
+{% if perms.leave.view_leaverequest %}<li><a href="{% url 'leave:list' %}">ใบลารออนุมัติ</a></li>{% endif %}
+{% if perms.company_calendar.view_holiday %}<li><a href="{% url 'company_calendar:index' %}">ปฏิทินวันหยุดและวันจ่ายค่าจ้าง</a></li>{% endif %}
 </ul>
 </div>
 {% endblock %}

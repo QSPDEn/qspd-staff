@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>วันลา {{ employee.full_name }}</h1>
+<form method="get" class="card">ปีการลาที่ {{ info.index }}: <b>{{ info.start|date:"d/m/Y" }} – {{ info.end|date:"d/m/Y" }}</b> (นับจากวันเริ่มงาน {{ employee.hire_date|date:"d/m/Y" }})
+{% if info.index > 1 %}<a href="?on={{ prev_on|date:'Y-m-d' }}">← ปีก่อน</a>{% endif %} <a href="?on={{ next_on|date:'Y-m-d' }}">ปีถัดไป →</a>
+{% if perms.leave.add_leaverequest %} <a class="btn" href="{% url 'leave:create' %}?employee={{ employee.pk }}">บันทึกใบลา</a>{% endif %}</form>
+<p class="muted">"ลาได้เท่าไร" แยกจาก "ได้รับค่าจ้างกี่วัน": ลาเกินวันที่ได้รับค่าจ้างได้ ระบบแสดงส่วนที่เกินให้เห็นแต่ไม่บล็อก ปีการลานับจากวันเริ่มงาน และนับเฉพาะใบลาที่อนุมัติแล้ว</p>
+<div class="table-wrap"><table><tr><th>ประเภท</th><th>สิทธิ์ลา</th><th>ใช้แล้ว (วันทำงาน)</th><th>รออนุมัติ</th><th>ได้รับค่าจ้างต่อปี</th><th>วันได้รับค่าจ้างคงเหลือ</th><th>เกินวันได้รับค่าจ้าง</th><th>หมายเหตุ</th></tr>
+{% for r in rows %}<tr><td>{{ r.type.name }}</td><td><small>{{ r.type.entitlement_text }}</small></td><td>{{ r.used }}{% if r.work_related %} <small class="warn">+{{ r.work_related }} จากการทำงาน (ไม่นับ)</small>{% endif %}</td><td>{{ r.pending }}</td>
+<td>{{ r.cap|default_if_none:"-" }}</td><td>{{ r.paid_left|default_if_none:"-" }}</td><td>{% if r.over_cap %}<span class="warn">{{ r.over_cap }}</span>{% else %}{{ r.over_cap|default_if_none:"-" }}{% endif %}</td><td><small>{{ r.note }}</small></td></tr>{% endfor %}
+</table></div>
+<h2>ใบลาในปีการลานี้</h2>
+<div class="table-wrap"><table><tr><th>ประเภท</th><th>วันที่</th><th>วันทำงาน</th><th>สถานะ</th></tr>
+{% for q in requests %}<tr><td>{{ q.leave_type }}</td><td><a href="{% url 'leave:detail' q.pk %}">{{ q.start_date|date:"d/m/Y" }} – {{ q.end_date|date:"d/m/Y" }}</a></td><td>{{ q.working_days }}</td><td>{{ q.get_status_display }}</td></tr>
+{% empty %}<tr><td colspan="4">ไม่มี</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

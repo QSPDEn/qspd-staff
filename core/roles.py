@@ -26,11 +26,27 @@ ROLE_PERMISSIONS = {
         "attendance_import.view_all_attendance",
         "core.view_auditlog",
         "payroll.view_payperiod",
+        "company_calendar.view_holiday",
+        "company_calendar.add_holiday",
+        "company_calendar.delete_holiday",
+        "company_calendar.change_weeklyrestday",
+        "leave.view_leavetype",
+        "leave.view_leaverequest",
+        "leave.add_leaverequest",
+        "leave.change_leaverequest",
+        "leave.decide_leaverequest",
+        "leave.view_all_leave",
     ],
     ROLE_SUPERVISOR: [
         # Scoped to the departments the user supervises (see Employee.objects.visible_to).
         "employees.view_employee",
         "attendance_import.view_dailysummaryrecord",
+        # Confirmed 6 Dec 2026: supervisors file and decide leave for their own departments.
+        "company_calendar.view_holiday",
+        "leave.view_leavetype",
+        "leave.view_leaverequest",
+        "leave.add_leaverequest",
+        "leave.decide_leaverequest",
     ],
     ROLE_SYSTEM_ADMIN: [
         "auth.view_user",
