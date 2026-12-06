@@ -30,3 +30,11 @@ python manage.py runserver
 python -m pytest
 ```
 ค่าตั้งค่าทั้งหมดอยู่ใน `.env.example`
+
+## ขึ้นระบบบน Render
+1. สมัคร/เข้าสู่ระบบ https://render.com แล้วเชื่อมบัญชี GitHub ที่มี repo `QSPDEn/qspd-staff`
+2. New → Blueprint → เลือก repo นี้ (สาขา `main`) Render จะอ่าน `render.yaml` แล้วสร้างเว็บ + ฐานข้อมูล PostgreSQL 16 + ดิสก์เก็บไฟล์ที่อัปโหลด (ภูมิภาค Singapore)
+3. ตอนสร้างจะถามค่า 2 ค่า: `QSPD_ADMIN_USERNAME` และ `QSPD_ADMIN_PASSWORD` (อย่างน้อย 10 ตัวอักษร) ใช้สร้างผู้ใช้คนแรก (สิทธิ์ HR + ผู้ดูแลระบบ) เฉพาะตอนที่ยังไม่มีผู้ใช้เลย
+4. เมื่อ deploy เสร็จ เปิดที่อยู่ `https://<ชื่อ>.onrender.com` แล้วเข้าสู่ระบบ
+
+ระบบรัน `migrate` ทุกครั้งที่ deploy และเชื่อถือโดเมน onrender.com ให้อัตโนมัติ ถ้าใช้โดเมนของบริษัทเอง ให้เพิ่ม `QSPD_ALLOWED_HOSTS` และ `QSPD_CSRF_TRUSTED_ORIGINS`

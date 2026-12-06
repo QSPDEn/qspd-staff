@@ -95,3 +95,19 @@ def test_pay_period_windows_follow_confirmed_cutoffs():
     assert window_containing(datetime.date(2026, 12, 31)) == (
         datetime.date(2026, 12, 26), datetime.date(2027, 1, 10), datetime.date(2027, 1, 16))
     assert window_containing(datetime.date(2026, 12, 25))[2] == datetime.date(2027, 1, 1)
+
+
+def test_bootstrap_admin_creates_first_user_once(db, monkeypatch):
+    from django.contrib.auth import get_user_model
+    from django.core.management import call_command
+
+    User = get_user_model()
+    monkeypatch.setenv("QSPD_ADMIN_USERNAME", "owner")
+    monkeypatch.setenv("QSPD_ADMIN_PASSWORD", "long-enough-pass")
+    call_command("bootstrap_admin")
+    user = User.objects.get(username="owner")
+    assert user.has_perm("employees.add_employee") and user.check_password("long-enough-pass")
+    monkeypatch.setenv("QSPD_ADMIN_PASSWORD", "another-password-1")
+    call_command("bootstrap_admin")
+    user.refresh_from_db()
+    assert user.check_password("long-enough-pass")  # never resets an existing password

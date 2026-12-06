@@ -1,0 +1,8 @@
+.venv
+.git
+media
+staticfiles
+__pycache__
+*.pyc
+*.xls
+*.xlsx

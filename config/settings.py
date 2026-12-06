@@ -6,6 +6,7 @@ See .env.example for the full list.
 
 import os
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -23,6 +24,10 @@ DEBUG = env("QSPD_DEBUG", "0") == "1"
 SECRET_KEY = env("QSPD_SECRET_KEY", "dev-only-insecure-key" if DEBUG else None, required=not DEBUG)
 ALLOWED_HOSTS = [h for h in env("QSPD_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h]
 CSRF_TRUSTED_ORIGINS = [o for o in env("QSPD_CSRF_TRUSTED_ORIGINS", "").split(",") if o]
+# Render sets its public hostname; trust it without extra configuration.
+if env("RENDER_EXTERNAL_HOSTNAME"):
+    ALLOWED_HOSTS.append(env("RENDER_EXTERNAL_HOSTNAME"))
+    CSRF_TRUSTED_ORIGINS.append("https://" + env("RENDER_EXTERNAL_HOSTNAME"))
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -39,6 +44,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -77,6 +83,13 @@ DATABASES = {
         "ATOMIC_REQUESTS": True,
     }
 }
+# Hosting platforms (e.g. Render) hand over one DATABASE_URL; it wins over the POSTGRES_* values.
+if env("DATABASE_URL"):
+    _db = urlparse(env("DATABASE_URL"))
+    DATABASES["default"].update({
+        "NAME": _db.path.lstrip("/"), "USER": unquote(_db.username or ""), "PASSWORD": unquote(_db.password or ""),
+        "HOST": _db.hostname or "", "PORT": str(_db.port or 5432),
+    })
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -103,6 +116,17 @@ LOGIN_REDIRECT_URL = "home"
 LOGOUT_REDIRECT_URL = "login"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"
+                    if not DEBUG else "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+
+# Behind a hosting proxy that terminates HTTPS.
+if env("QSPD_BEHIND_PROXY", "0") == "1":
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = True
 
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SECURE = not DEBUG
