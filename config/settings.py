@@ -6,7 +6,7 @@ See .env.example for the full list.
 
 import os
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -90,6 +90,9 @@ if env("DATABASE_URL"):
         "NAME": _db.path.lstrip("/"), "USER": unquote(_db.username or ""), "PASSWORD": unquote(_db.password or ""),
         "HOST": _db.hostname or "", "PORT": str(_db.port or 5432),
     })
+    _query = {k: v[-1] for k, v in parse_qs(_db.query).items()}
+    if _query.get("sslmode"):
+        DATABASES["default"]["OPTIONS"] = {"sslmode": _query["sslmode"]}
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
