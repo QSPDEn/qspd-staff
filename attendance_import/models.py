@@ -27,7 +27,9 @@ class ImportFile(models.Model):
     sha256 = models.CharField(max_length=64, unique=True)
     original_name = models.CharField(max_length=255)
     size = models.PositiveIntegerField()
-    stored_file = models.FileField(upload_to="imports/%Y/%m/")
+    # The original bytes live in the database, so evidence survives on hosts without a persistent disk
+    # and is covered by database backups. Files are capped by QSPD_MAX_IMPORT_BYTES (10 MB default).
+    content = models.BinaryField(editable=False, default=bytes)
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
     uploaded_at = models.DateTimeField(auto_now_add=True)
     file_metadata = models.JSONField(default=dict, blank=True)

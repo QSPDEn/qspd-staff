@@ -192,3 +192,17 @@ def people_view(request):
     employees = {e.scanner_code: e for e in Employee.objects.filter(scanner_code__in=names.keys())}
     rows = [dict(p, name=names.get(p["scanner_code"], ""), employee=employees.get(p["scanner_code"])) for p in people]
     return render(request, "attendance_import/people.html", {"rows": rows})
+
+
+@login_required
+@permission_required("attendance_import.view_importbatch", raise_exception=True)
+def batch_download(request, pk):
+    """The original uploaded bytes, exactly as received."""
+    from urllib.parse import quote
+
+    from django.http import HttpResponse
+
+    batch = get_object_or_404(ImportBatch.objects.select_related("file"), pk=pk)
+    response = HttpResponse(bytes(batch.file.content), content_type="application/octet-stream")
+    response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(batch.file.original_name)}"
+    return response

@@ -2,7 +2,7 @@
 {% block content %}
 <h1>ชุดนำเข้า #{{ batch.pk }} <small class="muted">{{ batch.get_status_display }}</small></h1>
 <div class="card">
-<p>ไฟล์: {{ batch.file.original_name }} · ขนาด {{ batch.file.size }} ไบต์ · SHA-256 <small>{{ batch.file.sha256|slice:":16" }}…</small></p>
+<p>ไฟล์: <a href="{% url 'attendance_import:download' batch.pk %}">{{ batch.file.original_name }}</a> · ขนาด {{ batch.file.size }} ไบต์ · SHA-256 <small>{{ batch.file.sha256|slice:":16" }}…</small></p>
 <p>ชนิดแหล่งข้อมูล: {{ batch.get_source_type_display }}</p>
 {% if is_report %}
 <p>ช่วงวันที่ในไฟล์: <b>{{ batch.date_from|date:"d/m/Y" }} – {{ batch.date_to|date:"d/m/Y" }}</b> (วันที่อ่านจากคอลัมน์ "วันที่" ในไฟล์ทีละแถว)</p>

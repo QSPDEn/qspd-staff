@@ -124,3 +124,13 @@ def test_pages_render(client, hr, media):
     assert "ยังไม่ยืนยัน" in page and "25500003" in page
     assert client.get(reverse("attendance_import:people")).status_code == 200
     assert "ลา" in client.get(reverse("attendance_import:person", args=["25500003"])).content.decode()
+
+
+def test_original_bytes_kept_in_database_and_downloadable(client, hr, media):
+    data = build_report(ROWS)
+    batch = services.upload_and_parse(hr, "ปี 2026.xlsx", data)
+    assert bytes(batch.file.content) == data
+    assert not any(media.iterdir())  # nothing written to the media folder
+    client.force_login(hr)
+    resp = client.get(reverse("attendance_import:download", args=[batch.pk]))
+    assert resp.status_code == 200 and resp.content == data

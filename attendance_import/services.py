@@ -10,8 +10,9 @@ Rules (confirmed with the user, 4 Dec 2026):
 """
 
 import hashlib
+import os
+import tempfile
 
-from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -44,11 +45,19 @@ def upload_and_parse(actor, filename, data):
         )
 
     ext = ".xls" if data[:4] == b"\xd0\xcf\x11\xe0" else ".xlsx"
-    import_file = ImportFile(sha256=digest, original_name=filename, size=len(data), uploaded_by=actor)
-    import_file.stored_file.save(f"{digest}{ext}", ContentFile(data), save=False)
-    import_file.save()
-    path = import_file.stored_file.path
+    import_file = ImportFile.objects.create(sha256=digest, original_name=filename, size=len(data), uploaded_by=actor,
+                                            content=data)
+    # Parsers read from a path; the copy is temporary because the database holds the original.
+    fd, path = tempfile.mkstemp(suffix=ext)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        return _parse_and_stage(actor, import_file, path, filename)
+    finally:
+        os.unlink(path)
 
+
+def _parse_and_stage(actor, import_file, path, filename):
     failures = []
     try:
         return _stage_daily_summary(actor, import_file, daily_summary.parse_workbook(path, filename))

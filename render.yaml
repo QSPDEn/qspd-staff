@@ -1,21 +1,17 @@
-# Render blueprint. Uploaded scanner files are kept on a persistent disk at /var/data.
+# Render blueprint, free plans (trial). Uploaded files are stored in the database, so no disk is needed.
+# Free Postgres expires 30 days after creation and has no backups: switch both plans to paid
+# (web: starter, database: basic-256mb) before relying on it for real HR data.
 services:
   - type: web
     name: qspd-staff
     runtime: docker
-    plan: starter
+    plan: free
     region: singapore
-    disk:
-      name: qspd-media
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: DATABASE_URL
         fromDatabase: {name: qspd-db, property: connectionString}
       - key: QSPD_SECRET_KEY
         generateValue: true
-      - key: QSPD_MEDIA_ROOT
-        value: /var/data/media
       - key: QSPD_BEHIND_PROXY
         value: "1"
       # Asked for once when the blueprint is created; used only to create the first login.
@@ -25,6 +21,6 @@ services:
         sync: false
 databases:
   - name: qspd-db
-    plan: basic-256mb
+    plan: free
     region: singapore
     postgresVersion: "16"
