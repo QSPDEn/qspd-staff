@@ -1,6 +1,6 @@
-# Render blueprint, free plans (trial). Uploaded files are stored in the database, so no disk is needed.
-# Free Postgres expires 30 days after creation and has no backups: switch both plans to paid
-# (web: starter, database: basic-256mb) before relying on it for real HR data.
+# Render blueprint: free web service; the database is the user's Supabase Postgres.
+# Set DATABASE_URL to Supabase's *Session pooler* connection string (IPv4, port 5432) with ?sslmode=require.
+# Uploaded files are stored in the database, so no disk is needed.
 services:
   - type: web
     name: qspd-staff
@@ -8,19 +8,15 @@ services:
     plan: free
     region: singapore
     envVars:
+      # Asked for once when the blueprint is created.
       - key: DATABASE_URL
-        fromDatabase: {name: qspd-db, property: connectionString}
+        sync: false
       - key: QSPD_SECRET_KEY
         generateValue: true
       - key: QSPD_BEHIND_PROXY
         value: "1"
-      # Asked for once when the blueprint is created; used only to create the first login.
+      # Used only to create the first login while the database has no users.
       - key: QSPD_ADMIN_USERNAME
         sync: false
       - key: QSPD_ADMIN_PASSWORD
         sync: false
-databases:
-  - name: qspd-db
-    plan: free
-    region: singapore
-    postgresVersion: "16"
