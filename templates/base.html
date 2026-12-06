@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}QSPD Staff{% endblock %}</title>
+<style>
+:root{--bg:#f7f7f5;--fg:#1d1d1b;--muted:#6b6b66;--line:#ddddd8;--accent:#1f5fa8;--warn:#9a5b00;--bad:#a12a2a;--ok:#2a7a3a;--card:#fff}
+*{box-sizing:border-box}body{margin:0;font-family:"Sarabun","Noto Sans Thai",system-ui,sans-serif;background:var(--bg);color:var(--fg);font-size:15px}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+header a{color:var(--fg);text-decoration:none}header .brand{font-weight:700}
+main{max-width:1100px;margin:0 auto;padding:16px}
+table{border-collapse:collapse;width:100%;background:var(--card)}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--muted);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px 16px;margin:12px 0}
+.msg{padding:8px 12px;border-radius:4px;margin:8px 0}.msg.success{background:#e6f3e8}.msg.error{background:#f8e5e5}
+.warn{color:var(--warn)}.bad{color:var(--bad)}.ok{color:var(--ok)}.muted{color:var(--muted)}
+button,.btn{background:var(--accent);color:#fff;border:0;border-radius:4px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-block;font:inherit}
+.btn.secondary,button.secondary{background:#666}
+input,select,textarea{font:inherit;padding:4px 6px}
+.table-wrap{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="{% url 'home' %}">QSPD Staff</a>
+  {% if user.is_authenticated %}
+    {% if perms.employees.view_employee %}<a href="{% url 'employees:list' %}">พนักงาน</a>{% endif %}
+    {% if perms.attendance_import.view_importbatch %}<a href="{% url 'attendance_import:list' %}">นำเข้าไฟล์สแกน</a>{% endif %}
+    {% if perms.attendance_import.view_dailysummaryrecord %}<a href="{% url 'attendance_import:daily' %}">ข้อมูลรายวันจากไฟล์</a>{% endif %}
+    {% if perms.core.view_auditlog %}<a href="{% url 'audit_log' %}">ประวัติการแก้ไข</a>{% endif %}
+    <span class="muted" style="margin-left:auto">{{ user.get_username }}</span>
+    <form method="post" action="{% url 'logout' %}" style="display:inline">{% csrf_token %}<button class="secondary">ออกจากระบบ</button></form>
+  {% endif %}
+</header>
+<main>
+  {% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

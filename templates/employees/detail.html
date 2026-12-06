@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ employee.full_name }}</h1>
+<div class="card">
+<p>รหัสพนักงาน: {{ employee.employee_code }} · รหัสเครื่องสแกน: {{ employee.scanner_code|default:"ยังไม่ระบุ" }}</p>
+<p>แผนก: {{ employee.department|default:"-" }} · ตำแหน่ง: {{ employee.position|default:"-" }}</p>
+<p>วันเริ่มงาน: {{ employee.hire_date|date:"d/m/Y" }} · วันสิ้นสุดงาน: {{ employee.termination_date|date:"d/m/Y"|default:"-" }} · สถานะ: {{ employee.get_status_display }}</p>
+{% if employee.note %}<p>หมายเหตุ: {{ employee.note }}</p>{% endif %}
+{% if perms.employees.change_employee %}<a class="btn" href="{% url 'employees:edit' employee.pk %}">แก้ไข</a>{% endif %}
+</div>
+{% if history %}
+<h2>ประวัติการแก้ไข</h2>
+<div class="table-wrap"><table>
+<tr><th>เวลา</th><th>ผู้แก้</th><th>การกระทำ</th></tr>
+{% for h in history %}<tr><td>{{ h.at|date:"d/m/Y H:i" }}</td><td>{{ h.actor|default:"-" }}</td><td>{{ h.action }}</td></tr>{% endfor %}
+</table></div>
+{% endif %}
+{% endblock %}

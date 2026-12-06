@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>ประวัติการแก้ไข</h1>
+<div class="table-wrap"><table>
+<tr><th>เวลา</th><th>ผู้ทำ</th><th>การกระทำ</th><th>ข้อมูล</th><th>รายละเอียด</th></tr>
+{% for e in page %}
+<tr><td>{{ e.at|date:"d/m/Y H:i" }}</td><td>{{ e.actor|default:"-" }}</td><td>{{ e.action }}</td><td>{{ e.object_type }}#{{ e.object_id }}</td><td><small>{{ e.after|default:"" }}</small></td></tr>
+{% endfor %}
+</table></div>
+{% if page.has_next %}<a href="?page={{ page.next_page_number }}">หน้าถัดไป</a>{% endif %}
+{% endblock %}

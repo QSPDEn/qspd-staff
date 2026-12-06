@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>อัปโหลดไฟล์จากเครื่องสแกน</h1>
+<form method="post" enctype="multipart/form-data" class="card">{% csrf_token %}
+{{ form.as_p }}
+<p class="muted">ตอนนี้รองรับไฟล์สรุปรายวัน (ชีต Report / Absent / Late) ไฟล์บันทึกการสแกนดิบจะรองรับเมื่อได้ไฟล์ตัวอย่าง</p>
+<button>อัปโหลดและตรวจไฟล์</button>
+</form>
+{% endblock %}
