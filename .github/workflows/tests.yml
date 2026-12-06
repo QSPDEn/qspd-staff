@@ -1,0 +1,33 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qspd
+          POSTGRES_PASSWORD: qspd
+          POSTGRES_DB: qspd
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U qspd" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      QSPD_DEBUG: "1"
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: qspd
+      POSTGRES_PASSWORD: qspd
+      POSTGRES_DB: qspd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python -m pytest -q
