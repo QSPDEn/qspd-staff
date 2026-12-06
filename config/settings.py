@@ -40,6 +40,8 @@ INSTALLED_APPS = [
     "employees",
     "payroll",
     "attendance_import",
+    "company_calendar",
+    "leave",
 ]
 
 MIDDLEWARE = [

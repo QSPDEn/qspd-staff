@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>ใบลา: {{ req.employee.full_name }}</h1>
+<div class="card">
+<p>{{ req.leave_type }}{% if req.work_related %} <span class="warn">(เจ็บป่วยจากการทำงาน แยกจากลาป่วยปกติ)</span>{% endif %} · {{ req.start_date|date:"D d/m/Y" }} – {{ req.end_date|date:"D d/m/Y" }} · <b>{{ req.working_days }} วันทำงาน</b></p>
+<p>สถานะ: <b>{{ req.get_status_display }}</b>{% if req.decided_by %} โดย {{ req.decided_by }} {{ req.decided_at|date:"d/m/Y H:i" }}{% endif %}{% if req.decision_note %} · {{ req.decision_note }}{% endif %}</p>
+<p>เหตุผล: {{ req.reason|default:"-" }}</p>
+<p>หลักฐาน: {{ req.get_evidence_display }}{% if req.evidence_note %} · {{ req.evidence_note }}{% endif %}</p>
+<p class="muted">บันทึกโดย {{ req.requested_by }} {{ req.requested_at|date:"d/m/Y H:i" }} · <a href="{% url 'leave:balance' req.employee.pk %}">ดูวันลาทั้งปี</a></p>
+{% for w in warnings %}<p class="warn">{{ w }}</p>{% endfor %}
+</div>
+{% if req.status == "pending" and perms.leave.decide_leaverequest %}
+<form method="post" action="{% url 'leave:decide' req.pk %}" class="card">{% csrf_token %}{{ decision_form.as_p }}<button>บันทึกผล</button></form>
+{% endif %}
+{% if req.status == "pending" or req.status == "approved" %}{% if perms.leave.change_leaverequest %}
+<form method="post" action="{% url 'leave:cancel' req.pk %}" class="card">{% csrf_token %}{{ cancel_form.as_p }}<button class="secondary">ยกเลิกใบลา</button></form>
+{% endif %}{% endif %}
+<h2>ประวัติ</h2>
+<div class="table-wrap"><table><tr><th>เวลา</th><th>ผู้ทำ</th><th>การกระทำ</th><th>หมายเหตุ</th></tr>
+{% for h in history %}<tr><td>{{ h.at|date:"d/m/Y H:i" }}</td><td>{{ h.actor|default:"-" }}</td><td>{{ h.action }}</td><td>{{ h.note }}</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

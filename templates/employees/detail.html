@@ -7,6 +7,9 @@
 <p>วันเริ่มงาน: {{ employee.hire_date|date:"d/m/Y" }} · วันสิ้นสุดงาน: {{ employee.termination_date|date:"d/m/Y"|default:"-" }} · สถานะ: {{ employee.get_status_display }}</p>
 {% if employee.note %}<p>หมายเหตุ: {{ employee.note }}</p>{% endif %}
 {% if perms.employees.change_employee %}<a class="btn" href="{% url 'employees:edit' employee.pk %}">แก้ไข</a>{% endif %}
+{% if perms.leave.view_leaverequest %}<a class="btn" href="{% url 'leave:balance' employee.pk %}">วันลา</a>{% endif %}
+{% if perms.leave.add_leaverequest %}<a class="btn" href="{% url 'leave:create' %}?employee={{ employee.pk }}">บันทึกใบลา</a>{% endif %}
+{% if employee.scanner_code and perms.attendance_import.view_dailysummaryrecord %}<a class="btn" href="{% url 'attendance_import:person' employee.scanner_code %}">ข้อมูลจากเครื่องสแกน</a>{% endif %}
 </div>
 {% if history %}
 <h2>ประวัติการแก้ไข</h2>

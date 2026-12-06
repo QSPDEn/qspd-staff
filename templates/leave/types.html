@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>ประเภทการลาและกติกา</h1>
+<p class="muted">ชุดนี้ตั้งจากกติกาที่ผู้ใช้ให้ไว้ 4 ธ.ค. 2026 การลาตามนโยบายบริษัท (ลาแต่งงาน ลางานศพ ลาบวช ลาไม่รับค่าจ้าง ลากิจพิเศษ) ยังไม่ได้ตั้ง รอบริษัทยืนยันจำนวนวัน</p>
+<div class="table-wrap"><table><tr><th>ประเภท</th><th>ที่มา</th><th>สิทธิ์ลา</th><th>ได้ค่าจ้างต่อปี</th><th>สูงสุดต่อครั้ง</th><th>ได้ค่าจ้างต่อครั้ง</th><th>สัดส่วนค่าจ้าง</th><th>ขอหลักฐานเมื่อลาตั้งแต่</th><th>ยังรอยืนยัน</th></tr>
+{% for t in types %}<tr><td>{{ t.name }}</td><td>{{ t.get_category_display }}</td><td><small>{{ t.entitlement_text }}</small></td><td>{{ t.yearly_paid_days|default_if_none:"-" }}</td><td>{{ t.event_max_days|default_if_none:"-" }}</td><td>{{ t.event_paid_days|default_if_none:"-" }}</td>
+<td>{{ t.paid_ratio|default_if_none:"ยังไม่ยืนยัน" }}</td><td>{{ t.evidence_after_days|default_if_none:"-" }}</td><td><small class="warn">{{ t.open_questions }}{% if t.needs_hr_decision %} ไม่ใช่สิทธิ์อัตโนมัติ{% endif %}</small></td></tr>{% endfor %}
+</table></div>
+{% endblock %}

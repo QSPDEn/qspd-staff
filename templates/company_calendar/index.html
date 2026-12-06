@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>ปฏิทินบริษัท ปี {{ year }}</h1>
+<form method="get" class="card">ปี <input type="number" name="year" value="{{ year }}" style="width:6em"><button>ดู</button></form>
+
+<h2>วันหยุดประจำสัปดาห์</h2>
+<form method="post" action="{% url 'company_calendar:rest_days' %}" class="card">{% csrf_token %}
+{% if not rest_form.initial.weekdays %}<p class="warn">ยังไม่ได้กำหนด ระบบจะยังไม่ถือว่ามีวันหยุดประจำสัปดาห์จนกว่า HR จะเลือก</p>{% endif %}
+{{ rest_form.weekdays }}
+{% if perms.company_calendar.change_weeklyrestday %}<button>บันทึก</button>{% endif %}
+</form>
+
+<h2>วันหยุดที่บริษัทประกาศ ({{ holidays|length }})</h2>
+<p class="muted">วันหยุดตามประเพณีที่กรอกไว้ {{ traditional_count }} วัน (กฎหมายคุ้มครองแรงงานมาตรา 29 กำหนดให้ประกาศปีละไม่น้อยกว่า 13 วัน รวมวันแรงงานแห่งชาติ ระบบแค่นับให้ดู ไม่ได้ตรวจแทน)</p>
+<div class="table-wrap"><table><tr><th>วันที่</th><th>วัน</th><th>ชื่อ</th><th>ประเภท</th><th>หมายเหตุ</th><th></th></tr>
+{% for h in holidays %}<tr><td>{{ h.date|date:"d/m/Y" }}</td><td>{{ h.date|date:"l" }}</td><td>{{ h.name }}</td><td>{{ h.get_kind_display }}</td><td>{{ h.note }}</td>
+<td>{% if perms.company_calendar.delete_holiday %}<form method="post" action="{% url 'company_calendar:holiday_delete' h.pk %}">{% csrf_token %}<button class="secondary">ลบ</button></form>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="6">ยังไม่มีวันหยุดในปีนี้</td></tr>{% endfor %}
+</table></div>
+{% if perms.company_calendar.add_holiday %}
+<form method="post" class="card">{% csrf_token %}<b>เพิ่มวันหยุด</b>{{ form.as_p }}<button>เพิ่ม</button></form>
+{% endif %}
+
+<h2>วันจ่ายค่าจ้างปี {{ year }}</h2>
+<p class="muted">กติกาที่ยืนยันแล้ว: ตัดยอด 26–10 จ่ายวันที่ 16, ตัดยอด 11–25 จ่ายวันที่ 1 ของเดือนถัดไป, ถ้าวันจ่ายตรงวันหยุดให้จ่ายก่อน 1 วัน</p>
+<div class="table-wrap"><table><tr><th>ตัดยอด</th><th>วันจ่ายตามกำหนด</th><th>วันจ่ายที่ระบบเสนอ</th><th>หมายเหตุ</th></tr>
+{% for r in schedule %}<tr><td>{{ r.start|date:"d/m/Y" }} – {{ r.end|date:"d/m/Y" }}</td><td>{{ r.scheduled|date:"D d/m/Y" }}</td>
+<td>{% if r.suggested != r.scheduled %}<b>{{ r.suggested|date:"D d/m/Y" }}</b>{% else %}{{ r.suggested|date:"D d/m/Y" }}{% endif %}</td>
+<td>{% for n in r.notes %}<span class="warn">{{ n }}</span><br>{% endfor %}</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

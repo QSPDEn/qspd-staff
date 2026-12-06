@@ -190,7 +190,11 @@ def people_view(request):
     for code, name in R.objects.filter(state=R.State.ACTIVE).values_list("scanner_code", "name_clean").order_by("data_date"):
         names[code] = name
     employees = {e.scanner_code: e for e in Employee.objects.filter(scanner_code__in=names.keys())}
-    rows = [dict(p, name=names.get(p["scanner_code"], ""), employee=employees.get(p["scanner_code"])) for p in people]
+    rows = []
+    for p in people:
+        name = names.get(p["scanner_code"], "")
+        first, _, last = name.rstrip("^").partition(" ")
+        rows.append(dict(p, name=name, first=first, last=last.strip(), employee=employees.get(p["scanner_code"])))
     return render(request, "attendance_import/people.html", {"rows": rows})
 
 
