@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ code }} {{ name }}</h1>
+<form method="get" class="card">เดือน <input type="month" name="month" value="{{ month }}"><button>กรอง</button> <a href="?">ทั้งหมด</a></form>
+<p class="muted">ทุกตัวเลขในหน้านี้มาจากไฟล์เครื่องสแกนตามที่ไฟล์ระบุ ยังไม่ได้ตรวจกับวันลา วันหยุด หรือการแก้เวลา จึงยังไม่ใช่ข้อมูลสำหรับคิดค่าจ้าง</p>
+<div class="table-wrap"><table>
+<tr><th>วันที่</th><th>แหล่ง</th><th>เข้า</th><th>ออก</th><th>สาย</th><th>ออกก่อน</th><th>OT</th><th>ขาดตามโปรแกรม</th><th>อื่น / หมายเหตุ</th></tr>
+{% for r in rows %}<tr><td><a href="{% url 'attendance_import:daily' %}?date={{ r.data_date|date:'Y-m-d' }}">{{ r.data_date|date:"D d/m/Y" }}</a></td><td>{{ r.get_kind_display }}</td>
+<td>{{ r.in_time|time:"H:i"|default:"" }}</td><td>{{ r.out_time|time:"H:i"|default:"" }}</td><td>{{ r.late_minutes|default_if_none:"" }}</td><td>{{ r.early_minutes|default_if_none:"" }}</td><td>{{ r.ot_minutes|default_if_none:"" }}</td><td>{% if r.absent_flag %}Y{% endif %}</td><td>{{ r.other_text }}</td></tr>
+{% empty %}<tr><td colspan="9">ไม่มีข้อมูล</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

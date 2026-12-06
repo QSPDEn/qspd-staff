@@ -1,3 +1,4 @@
+import decimal
 import hashlib
 import json
 
@@ -6,9 +7,18 @@ from django.db import models
 from django.db.models import Q
 
 
+def _plain(value):
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if isinstance(value, decimal.Decimal):
+        return str(value.normalize())
+    return value
+
+
 class SourceType(models.TextChoices):
     DAILY_SUMMARY = "daily_summary", "ไฟล์สรุปรายวัน (Report/Absent/Late)"
     RAW_SCAN_LOG = "raw_scan_log", "ไฟล์บันทึกการสแกนดิบ"
+    ATTENDANCE_REPORT = "attendance_report", "รายงานเข้าออกจากโปรแกรมเครื่องสแกน"
 
 
 class ImportFile(models.Model):
@@ -39,6 +49,9 @@ class ImportBatch(models.Model):
     status = models.CharField(max_length=20, choices=Status.choices)
     suggested_date = models.DateField(null=True, blank=True)
     data_date = models.DateField("วันที่ของข้อมูล (HR ยืนยัน)", null=True, blank=True, db_index=True)
+    # A report file carries its own dates per row; the range is recorded for display and locking checks.
+    date_from = models.DateField(null=True, blank=True)
+    date_to = models.DateField(null=True, blank=True)
     errors = models.JSONField(default=list, blank=True)
     warnings = models.JSONField(default=list, blank=True)
     sheet_counts = models.JSONField(default=dict, blank=True)
@@ -79,10 +92,12 @@ class DailySummaryRecord(models.Model):
         SCANNED = "scanned", "สแกนแล้ว"
         NOT_SCANNED = "not_scanned", "ยังไม่สแกน"
         LATE = "late", "สายตามรายงาน"
+        REPORT_DAY = "report_day", "รายงานเข้าออกรายวัน"
 
     class Group(models.TextChoices):
         PRESENCE = "presence", "การสแกน"
         LATE = "late", "สาย"
+        REPORT = "report_day", "รายงานเข้าออก"
 
     class State(models.TextChoices):
         STAGED = "staged", "รอยืนยัน"
@@ -112,6 +127,16 @@ class DailySummaryRecord(models.Model):
     late_raw = models.CharField(max_length=50, blank=True)
     department_text = models.CharField(max_length=100, blank=True)
     shift_label = models.CharField(max_length=20, blank=True)
+    # Figures from the scanner software's attendance report, stored as stated (never recomputed).
+    scheduled_in = models.TimeField(null=True, blank=True)
+    scheduled_out = models.TimeField(null=True, blank=True)
+    early_minutes = models.PositiveIntegerField(null=True, blank=True)
+    ot_minutes = models.PositiveIntegerField(null=True, blank=True)
+    total_minutes = models.PositiveIntegerField(null=True, blank=True)
+    actual_minutes = models.PositiveIntegerField(null=True, blank=True)
+    ot_count = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    absent_flag = models.BooleanField("ขาดตามโปรแกรมเครื่องสแกน", default=False)
+    other_text = models.CharField(max_length=100, blank=True)
     raw = models.JSONField(default=list)
     fingerprint = models.CharField(max_length=64, blank=True, db_index=True)
     state = models.CharField(max_length=20, choices=State.choices, default=State.STAGED)
@@ -133,20 +158,27 @@ class DailySummaryRecord(models.Model):
         ]
 
     # Fields that define what the file said; used for row-level duplicate detection.
-    VALUE_FIELDS = ("kind", "in_time", "out_time", "late_minutes")
+    SUMMARY_VALUE_FIELDS = ("kind", "in_time", "out_time", "late_minutes")
+    REPORT_VALUE_FIELDS = (
+        "kind", "scheduled_in", "scheduled_out", "in_time", "out_time", "late_minutes", "early_minutes",
+        "ot_minutes", "total_minutes", "actual_minutes", "ot_count", "absent_flag", "other_text",
+    )
+
+    @property
+    def value_fields(self):
+        return self.REPORT_VALUE_FIELDS if self.group == self.Group.REPORT else self.SUMMARY_VALUE_FIELDS
 
     def compute_fingerprint(self):
         payload = {
             "date": self.data_date.isoformat() if self.data_date else None,
             "group": self.group,
             "code": self.scanner_code,
-            **{f: (getattr(self, f).isoformat() if hasattr(getattr(self, f), "isoformat") else getattr(self, f))
-               for f in self.VALUE_FIELDS},
+            **{f: _plain(getattr(self, f)) for f in self.value_fields},
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
     def values(self):
-        return {f: getattr(self, f) for f in self.VALUE_FIELDS}
+        return {f: getattr(self, f) for f in self.value_fields}
 
 
 class ImportConflict(models.Model):

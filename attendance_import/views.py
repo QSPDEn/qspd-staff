@@ -9,8 +9,8 @@ from django.views.decorators.http import require_POST
 from employees.models import Employee
 
 from . import services
-from .forms import CancelForm, ConfirmForm, ResolveForm, UploadForm
-from .models import DailySummaryRecord, ImportBatch, ImportConflict
+from .forms import CancelForm, ConfirmForm, ReportConfirmForm, ResolveForm, UploadForm
+from .models import DailySummaryRecord, ImportBatch, ImportConflict, SourceType
 
 R = DailySummaryRecord
 
@@ -42,12 +42,28 @@ def upload(request):
 @permission_required("attendance_import.view_importbatch", raise_exception=True)
 def batch_detail(request, pk):
     batch = get_object_or_404(ImportBatch.objects.select_related("file"), pk=pk)
-    records = batch.records.select_related("employee").order_by("sheet", "row_number")
-    confirm_form = ConfirmForm(initial={"data_date": batch.suggested_date})
+    records = batch.records.select_related("employee").order_by("data_date", "sheet", "row_number")
+    is_report = batch.source_type == SourceType.ATTENDANCE_REPORT
+    confirm_form = ReportConfirmForm() if is_report else ConfirmForm(initial={"data_date": batch.suggested_date})
+    shown = 300
+    report_stats = None
+    if is_report:
+        report_stats = {
+            "rows": records.count(),
+            "employees": records.order_by().values("scanner_code").distinct().count(),
+            "dates": records.order_by().values("data_date").distinct().count(),
+            "absent_flag": records.filter(absent_flag=True).count(),
+            "late": records.filter(late_minutes__gt=0).count(),
+            "ot": records.filter(ot_minutes__gt=0).count(),
+            "other": records.exclude(other_text="").count(),
+        }
     return render(request, "attendance_import/batch_detail.html", {
         "batch": batch,
-        "records": records,
-        "unmatched": records.filter(employee__isnull=True),
+        "is_report": is_report,
+        "report_stats": report_stats,
+        "records": records[:shown],
+        "records_hidden": max(records.count() - shown, 0),
+        "unmatched": records.filter(employee__isnull=True).order_by("scanner_code").values("scanner_code").distinct(),
         "truncated": records.filter(name_truncated=True).count(),
         "confirm_form": confirm_form,
         "cancel_form": CancelForm(),
@@ -59,12 +75,14 @@ def batch_detail(request, pk):
 @login_required
 @permission_required("attendance_import.confirm_importbatch", raise_exception=True)
 def batch_confirm(request, pk):
-    form = ConfirmForm(request.POST)
+    batch = get_object_or_404(ImportBatch, pk=pk)
+    is_report = batch.source_type == SourceType.ATTENDANCE_REPORT
+    form = ReportConfirmForm(request.POST) if is_report else ConfirmForm(request.POST)
     if not form.is_valid():
-        messages.error(request, "กรุณาระบุวันที่และติ๊กยืนยัน")
+        messages.error(request, "กรุณาติ๊กยืนยัน" if is_report else "กรุณาระบุวันที่และติ๊กยืนยัน")
         return redirect("attendance_import:batch", pk=pk)
     try:
-        batch = services.confirm_batch(request.user, pk, form.cleaned_data["data_date"])
+        batch = services.confirm_batch(request.user, pk, None if is_report else form.cleaned_data["data_date"])
     except services.ImportRejected as exc:
         messages.error(request, str(exc))
     else:
@@ -128,8 +146,49 @@ def daily_view(request):
         qs = qs.filter(employee__in=Employee.objects.visible_to(request.user))
     return render(request, "attendance_import/daily.html", {
         "day": day,
+        "report": qs.filter(kind=R.Kind.REPORT_DAY).order_by("scanner_code"),
         "scanned": qs.filter(kind=R.Kind.SCANNED).order_by("in_time"),
         "not_scanned": qs.filter(kind=R.Kind.NOT_SCANNED).order_by("scanner_code"),
         "late": qs.filter(kind=R.Kind.LATE).order_by("scanner_code"),
         "pending_conflicts": ImportConflict.objects.filter(status=ImportConflict.Status.PENDING, existing__data_date=day).count(),
     })
+
+
+@login_required
+@permission_required("attendance_import.view_dailysummaryrecord", raise_exception=True)
+def person_view(request, code):
+    """Everything the imported files say about one scanner code, newest first."""
+    qs = R.objects.filter(state=R.State.ACTIVE, scanner_code=code).select_related("employee")
+    if not request.user.has_perm("attendance_import.view_all_attendance"):
+        qs = qs.filter(employee__in=Employee.objects.visible_to(request.user))
+    month = request.GET.get("month", "")
+    if month:
+        try:
+            y, m = (int(x) for x in month.split("-"))
+            qs = qs.filter(data_date__year=y, data_date__month=m)
+        except ValueError:
+            month = ""
+    rows = list(qs.order_by("-data_date", "group")[:500])
+    name = next((r.employee.full_name if r.employee else r.name_clean for r in rows), "")
+    return render(request, "attendance_import/person.html", {"code": code, "name": name, "rows": rows, "month": month})
+
+
+@login_required
+@permission_required("attendance_import.view_all_attendance", raise_exception=True)
+def people_view(request):
+    """Scanner codes seen in imported files, with or without an employee record."""
+    from django.db.models import Count, Max, Q
+
+    people = (R.objects.filter(state=R.State.ACTIVE)
+              .values("scanner_code")
+              .annotate(last=Max("data_date"), rows=Count("id"),
+                        flagged_absent=Count("id", filter=Q(absent_flag=True)),
+                        late=Count("id", filter=Q(late_minutes__gt=0)),
+                        ot=Count("id", filter=Q(ot_minutes__gt=0)))
+              .order_by("scanner_code"))
+    names = {}
+    for code, name in R.objects.filter(state=R.State.ACTIVE).values_list("scanner_code", "name_clean").order_by("data_date"):
+        names[code] = name
+    employees = {e.scanner_code: e for e in Employee.objects.filter(scanner_code__in=names.keys())}
+    rows = [dict(p, name=names.get(p["scanner_code"], ""), employee=employees.get(p["scanner_code"])) for p in people]
+    return render(request, "attendance_import/people.html", {"rows": rows})
