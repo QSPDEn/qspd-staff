@@ -1,0 +1,260 @@
+"""Import workflow: upload -> parse (staged) -> HR confirms date -> place rows -> resolve conflicts.
+
+Rules (confirmed with the user, 4 Dec 2026):
+- The same file bytes are rejected (SHA-256, file level).
+- A row identical to the active row for the same date/code/group is kept as DUPLICATE (row level).
+- A row that differs becomes PENDING_CONFLICT; the active row is never overwritten silently.
+- Intraday and updated same-day reports are allowed; their differences go through conflicts.
+- Nothing may change for a date inside a closed pay period, including cancelling a batch.
+- Daily summary rows are never converted into raw scan events.
+"""
+
+import hashlib
+
+from django.core.files.base import ContentFile
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from core import audit
+from employees.models import Employee
+from payroll.models import is_date_locked
+
+from .models import DailySummaryRecord, ImportBatch, ImportConflict, ImportFile, SourceType
+from .parsers import daily_summary
+
+R = DailySummaryRecord
+
+
+class ImportRejected(Exception):
+    pass
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@transaction.atomic
+def upload_and_parse(actor, filename, data):
+    digest = _sha256(data)
+    existing = ImportFile.objects.filter(sha256=digest).select_related("batch").first()
+    if existing is not None:
+        raise ImportRejected(
+            f"ไฟล์นี้เคยนำเข้าแล้ว (ชุด #{existing.batch.pk} ชื่อไฟล์ {existing.original_name}) จึงไม่นำเข้าซ้ำ"
+        )
+
+    import_file = ImportFile(sha256=digest, original_name=filename, size=len(data), uploaded_by=actor)
+    import_file.stored_file.save(f"{digest}.xlsx", ContentFile(data), save=False)
+    import_file.save()
+
+    try:
+        result = daily_summary.parse_workbook(import_file.stored_file.path, filename)
+    except daily_summary.NotDailySummary as exc:
+        batch = ImportBatch.objects.create(
+            file=import_file, source_type=SourceType.DAILY_SUMMARY, status=ImportBatch.Status.FAILED,
+            errors=[{"sheet": "", "row": None, "message": str(exc)}],
+        )
+        audit.record(actor, "import.upload_failed", batch, after={"error": str(exc), "file": filename})
+        return batch
+
+    import_file.file_metadata = result.metadata
+    import_file.observations = result.observations
+    import_file.save(update_fields=["file_metadata", "observations"])
+
+    status = ImportBatch.Status.FAILED if result.errors else ImportBatch.Status.PARSED
+    batch = ImportBatch.objects.create(
+        file=import_file, source_type=SourceType.DAILY_SUMMARY, status=status,
+        suggested_date=result.suggested_date, errors=result.errors, warnings=result.warnings,
+        sheet_counts=result.sheet_counts,
+    )
+    if not result.errors:
+        employees = dict(
+            Employee.objects.filter(scanner_code__in={r.scanner_code for r in result.rows}).values_list("scanner_code", "pk")
+        )
+        R.objects.bulk_create([
+            R(
+                batch=batch, sheet=r.sheet, row_number=r.row_number, kind=r.kind,
+                group=R.Group.LATE if r.kind == daily_summary.KIND_LATE else R.Group.PRESENCE,
+                scanner_code=r.scanner_code, employee_id=employees.get(r.scanner_code),
+                name_raw=r.name_raw, name_clean=r.name_clean, name_truncated=r.name_truncated,
+                in_time=r.in_time, out_time=r.out_time, late_minutes=r.late_minutes, late_raw=r.late_raw,
+                department_text=r.department_text, shift_label=r.shift_label, raw=r.raw,
+            )
+            for r in result.rows
+        ])
+    audit.record(actor, "import.upload", batch, after={
+        "file": filename, "sha256": digest, "status": status, "sheet_counts": result.sheet_counts,
+        "errors": len(result.errors),
+    })
+    return batch
+
+
+def _differences(existing, incoming):
+    out = {}
+    for f in R.VALUE_FIELDS:
+        a, b = getattr(existing, f), getattr(incoming, f)
+        if a != b:
+            out[f] = {"existing": a.isoformat() if hasattr(a, "isoformat") else a,
+                      "incoming": b.isoformat() if hasattr(b, "isoformat") else b}
+    return out
+
+
+def _classify(existing, incoming):
+    """Progression = the later report only adds information to the earlier one."""
+    if existing.group == R.Group.PRESENCE:
+        if existing.kind == R.Kind.NOT_SCANNED and incoming.kind == R.Kind.SCANNED:
+            return ImportConflict.Kind.PROGRESSION
+        if (existing.kind == incoming.kind == R.Kind.SCANNED and existing.in_time == incoming.in_time
+                and existing.out_time is None and incoming.out_time is not None):
+            return ImportConflict.Kind.PROGRESSION
+    return ImportConflict.Kind.CONTRADICTION
+
+
+def _place(record):
+    """Give a dated record its state relative to the current active row. Caller holds the lock."""
+    active = (R.objects.select_for_update()
+              .filter(data_date=record.data_date, scanner_code=record.scanner_code, group=record.group, state=R.State.ACTIVE)
+              .exclude(pk=record.pk).first())
+    record.duplicate_of = None
+    if active is None:
+        record.state = R.State.ACTIVE
+    elif active.fingerprint == record.fingerprint:
+        record.state = R.State.DUPLICATE
+        record.duplicate_of = active
+    else:
+        record.state = R.State.PENDING_CONFLICT
+        ImportConflict.objects.create(
+            existing=active, incoming=record, kind=_classify(active, record), differences=_differences(active, record)
+        )
+    record.save(update_fields=["state", "duplicate_of"])
+    return record.state
+
+
+@transaction.atomic
+def confirm_batch(actor, batch_id, data_date):
+    batch = ImportBatch.objects.select_for_update().get(pk=batch_id)
+    if batch.status != ImportBatch.Status.PARSED:
+        raise ImportRejected("ยืนยันได้เฉพาะชุดที่อ่านไฟล์ผ่านและยังไม่ยืนยัน")
+    if is_date_locked(data_date):
+        raise ImportRejected("วันที่นี้อยู่ในงวดค่าจ้างที่ปิดแล้ว จึงนำเข้าไม่ได้")
+
+    counts = {state: 0 for state in R.State.values}
+    for record in batch.records.order_by("sheet", "row_number"):
+        record.data_date = data_date
+        record.fingerprint = record.compute_fingerprint()
+        record.save(update_fields=["data_date", "fingerprint"])
+        counts[_place(record)] += 1
+
+    previous_codes = set(
+        R.objects.filter(data_date=data_date, state=R.State.ACTIVE, group=R.Group.PRESENCE)
+        .exclude(batch=batch).values_list("scanner_code", flat=True)
+    )
+    missing = sorted(previous_codes - set(batch.records.values_list("scanner_code", flat=True)))
+
+    batch.status = ImportBatch.Status.CONFIRMED
+    batch.data_date = data_date
+    batch.confirmed_by = actor
+    batch.confirmed_at = timezone.now()
+    batch.result_summary = {
+        "active": counts[R.State.ACTIVE],
+        "duplicate": counts[R.State.DUPLICATE],
+        "pending_conflict": counts[R.State.PENDING_CONFLICT],
+        "codes_in_earlier_data_but_not_in_this_file": missing,
+        "unmatched_codes": sorted(set(batch.records.filter(employee__isnull=True).values_list("scanner_code", flat=True))),
+    }
+    batch.save()
+    audit.record(actor, "import.confirm", batch, after={"data_date": data_date.isoformat(), **batch.result_summary})
+    return batch
+
+
+@transaction.atomic
+def resolve_conflict(actor, conflict_id, accept_new, note=""):
+    conflict = ImportConflict.objects.select_for_update().select_related("existing", "incoming").get(pk=conflict_id)
+    if conflict.status != ImportConflict.Status.PENDING:
+        raise ImportRejected("รายการนี้ตัดสินไปแล้ว")
+    existing, incoming = conflict.existing, conflict.incoming
+    if is_date_locked(existing.data_date):
+        raise ImportRejected("วันที่นี้อยู่ในงวดค่าจ้างที่ปิดแล้ว จึงแก้ไม่ได้")
+
+    if accept_new:
+        existing.state = R.State.SUPERSEDED
+        existing.superseded_by = incoming
+        existing.save(update_fields=["state", "superseded_by"])
+        incoming.state = R.State.ACTIVE
+        incoming.save(update_fields=["state"])
+        conflict.status = ImportConflict.Status.ACCEPTED_NEW
+        # Other pending rows that were compared with the old row are compared again with the new one.
+        for other in ImportConflict.objects.select_for_update().filter(existing=existing, status=ImportConflict.Status.PENDING):
+            other.status = ImportConflict.Status.VOID
+            other.note = f"เทียบใหม่กับรายการ #{incoming.pk}"
+            other.save(update_fields=["status", "note"])
+            _place(other.incoming)
+        for dup in R.objects.select_for_update().filter(duplicate_of=existing, state=R.State.DUPLICATE):
+            _place(dup)
+    else:
+        incoming.state = R.State.REJECTED
+        incoming.save(update_fields=["state"])
+        conflict.status = ImportConflict.Status.KEPT_EXISTING
+
+    conflict.resolved_by = actor
+    conflict.resolved_at = timezone.now()
+    conflict.note = note
+    conflict.save()
+    audit.record(actor, "import.resolve_conflict", conflict, after={
+        "decision": conflict.status, "existing": existing.pk, "incoming": incoming.pk, "note": note,
+    })
+    return conflict
+
+
+@transaction.atomic
+def cancel_batch(actor, batch_id, reason):
+    if not reason.strip():
+        raise ImportRejected("ต้องระบุเหตุผลการยกเลิก")
+    batch = ImportBatch.objects.select_for_update().get(pk=batch_id)
+    if batch.status == ImportBatch.Status.CANCELLED:
+        raise ImportRejected("ชุดนี้ถูกยกเลิกไปแล้ว")
+    if batch.data_date and is_date_locked(batch.data_date):
+        raise ImportRejected("ชุดนี้มีข้อมูลในงวดค่าจ้างที่ปิดแล้ว จึงยกเลิกไม่ได้")
+
+    records = list(R.objects.select_for_update().filter(batch=batch))
+    ids = {r.pk for r in records}
+    to_replace = []
+
+    pending = ImportConflict.objects.select_for_update().filter(
+        Q(existing_id__in=ids) | Q(incoming_id__in=ids), status=ImportConflict.Status.PENDING
+    )
+    for conflict in pending:
+        conflict.status = ImportConflict.Status.VOID
+        conflict.note = f"ชุดนำเข้า #{batch.pk} ถูกยกเลิก"
+        conflict.save(update_fields=["status", "note"])
+        if conflict.incoming_id not in ids:
+            to_replace.append(conflict.incoming_id)
+
+    for record in records:
+        was_active = record.state == R.State.ACTIVE
+        record.state = R.State.CANCELLED
+        record.save(update_fields=["state"])
+        if was_active:
+            # Bring back what this row had replaced, then re-place rows that depended on it.
+            for prior in R.objects.select_for_update().filter(superseded_by=record, state=R.State.SUPERSEDED):
+                prior.state = R.State.ACTIVE
+                prior.superseded_by = None
+                prior.save(update_fields=["state", "superseded_by"])
+            to_replace.extend(
+                R.objects.filter(duplicate_of=record, state=R.State.DUPLICATE).values_list("pk", flat=True)
+            )
+
+    replaced = 0
+    for pk in to_replace:
+        rec = R.objects.select_for_update().get(pk=pk)
+        if rec.batch_id != batch.pk and rec.state in (R.State.DUPLICATE, R.State.PENDING_CONFLICT):
+            _place(rec)
+            replaced += 1
+
+    batch.status = ImportBatch.Status.CANCELLED
+    batch.cancelled_by = actor
+    batch.cancelled_at = timezone.now()
+    batch.cancel_reason = reason
+    batch.save()
+    audit.record(actor, "import.cancel", batch, after={"reason": reason, "records": len(records), "re_placed": replaced})
+    return batch

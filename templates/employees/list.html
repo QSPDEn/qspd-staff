@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>พนักงาน</h1>
+<form method="get" class="card">
+  <input name="q" value="{{ q }}" placeholder="ค้นหารหัส ชื่อ หรือรหัสเครื่องสแกน">
+  <select name="status">
+    <option value="active" {% if status == "active" %}selected{% endif %}>ทำงานอยู่</option>
+    <option value="terminated" {% if status == "terminated" %}selected{% endif %}>พ้นสภาพ</option>
+    <option value="all" {% if status == "all" %}selected{% endif %}>ทั้งหมด</option>
+  </select>
+  <button>ค้นหา</button>
+  {% if perms.employees.add_employee %}<a class="btn" href="{% url 'employees:create' %}">เพิ่มพนักงาน</a>{% endif %}
+</form>
+<div class="table-wrap"><table>
+<tr><th>รหัสพนักงาน</th><th>รหัสเครื่องสแกน</th><th>ชื่อ</th><th>แผนก</th><th>วันเริ่มงาน</th><th>สถานะ</th></tr>
+{% for e in page %}
+<tr><td><a href="{% url 'employees:detail' e.pk %}">{{ e.employee_code }}</a></td><td>{{ e.scanner_code|default:"-" }}</td>
+<td>{{ e.full_name }}</td><td>{{ e.department|default:"-" }}</td><td>{{ e.hire_date|date:"d/m/Y" }}</td><td>{{ e.get_status_display }}</td></tr>
+{% empty %}<tr><td colspan="6" class="muted">ไม่พบพนักงาน</td></tr>
+{% endfor %}
+</table></div>
+{% if page.has_next %}<a href="?q={{ q }}&status={{ status }}&page={{ page.next_page_number }}">หน้าถัดไป</a>{% endif %}
+{% endblock %}
