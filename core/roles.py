@@ -41,7 +41,7 @@ ROLE_PERMISSIONS = {
         # Scoped to the departments the user supervises (see Employee.objects.visible_to).
         "employees.view_employee",
         "attendance_import.view_dailysummaryrecord",
-        # Inferred, not yet confirmed by the user: supervisors file and decide leave for their own departments.
+        # Confirmed 6 Dec 2026: supervisors file and decide leave for their own departments.
         "company_calendar.view_holiday",
         "leave.view_leavetype",
         "leave.view_leaverequest",

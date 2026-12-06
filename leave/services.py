@@ -77,8 +77,6 @@ def decide(actor, request_id, approve, note=""):
     _visible_employee(actor, req.employee_id)
     if req.status != LeaveRequest.Status.PENDING:
         raise LeaveRejected("ใบลานี้ไม่ได้อยู่ในสถานะรออนุมัติ")
-    if req.requested_by_id == actor.pk and not actor.has_perm("leave.view_all_leave"):
-        raise LeaveRejected("หัวหน้างานอนุมัติใบลาที่ตัวเองยื่นไม่ได้")
     _check_locked(req.start_date, req.end_date)
     before = audit.snapshot(req)
     req.status = LeaveRequest.Status.APPROVED if approve else LeaveRequest.Status.REJECTED
@@ -103,47 +101,58 @@ def cancel(actor, request_id, note):
     return req
 
 
-def _days_in_year(req, year):
-    start = max(req.start_date, datetime.date(year, 1, 1))
-    end = min(req.end_date, datetime.date(year, 12, 31))
+def _days_between(req, start, end):
+    start, end = max(req.start_date, start), min(req.end_date, end)
     return Decimal(len(working_days(start, end))) if start <= end else Decimal(0)
 
 
-def balances(employee, year, today=None):
-    """Per leave type: days taken (approved) in the calendar year and paid days left.
+def _anniversary(hire, years):
+    try:
+        return hire.replace(year=hire.year + years)
+    except ValueError:  # 29 Feb hire date
+        return hire.replace(year=hire.year + years, day=28)
+
+
+def leave_year(employee, on):
+    """Confirmed 6 Dec 2026: the leave year runs from the employee's start date.
+
+    Returns (index, start, end) where index 1 is the first year of service.
+    """
+    hire = employee.hire_date
+    if on < hire:
+        on = hire
+    n = on.year - hire.year
+    if _anniversary(hire, n) > on:
+        n -= 1
+    start = _anniversary(hire, n)
+    return n + 1, start, _anniversary(hire, n + 1) - datetime.timedelta(days=1)
+
+
+def balances(employee, on=None):
+    """Per leave type: approved days taken in the leave year containing `on`, and paid days left.
 
     Days over the paid cap are shown, never blocked: the user's rule is that the cap limits
-    pay, not leave. The leave year basis is still open, so this uses the calendar year.
+    pay, not leave.
     """
-    today = today or datetime.date.today()
-    reqs = list(LeaveRequest.objects.filter(employee=employee, status=LeaveRequest.Status.APPROVED,
-                                            start_date__lte=datetime.date(year, 12, 31),
-                                            end_date__gte=datetime.date(year, 1, 1)).select_related("leave_type"))
-    pending = list(LeaveRequest.objects.filter(employee=employee, status=LeaveRequest.Status.PENDING,
-                                               start_date__lte=datetime.date(year, 12, 31),
-                                               end_date__gte=datetime.date(year, 1, 1)).select_related("leave_type"))
+    on = on or datetime.date.today()
+    index, start, end = leave_year(employee, on)
+    in_year = LeaveRequest.objects.filter(employee=employee, start_date__lte=end, end_date__gte=start)
+    reqs = list(in_year.filter(status=LeaveRequest.Status.APPROVED))
+    pending = list(in_year.filter(status=LeaveRequest.Status.PENDING))
     rows = []
     for lt in LeaveType.objects.filter(is_active=True):
-        counted = [r for r in reqs if r.leave_type_id == lt.pk and not r.work_related]
-        used = sum((_days_in_year(r, year) for r in counted), Decimal(0))
-        work_related = sum((_days_in_year(r, year) for r in reqs if r.leave_type_id == lt.pk and r.work_related), Decimal(0))
-        waiting = sum((_days_in_year(r, year) for r in pending if r.leave_type_id == lt.pk), Decimal(0))
+        used = sum((_days_between(r, start, end) for r in reqs if r.leave_type_id == lt.pk and not r.work_related),
+                   Decimal(0))
+        work_related = sum((_days_between(r, start, end) for r in reqs if r.leave_type_id == lt.pk and r.work_related),
+                           Decimal(0))
+        waiting = sum((_days_between(r, start, end) for r in pending if r.leave_type_id == lt.pk), Decimal(0))
         cap, note = lt.yearly_paid_days, ""
-        if lt.code == "annual":
-            anniversary = _add_year(employee.hire_date)
-            if anniversary > today:
-                cap, note = None, f"ยังทำงานไม่ครบ 1 ปี (ครบ {anniversary:%d/%m/%Y}) สูตรเฉลี่ยตามสัดส่วนยังรอยืนยัน"
+        if lt.code == "annual" and index == 1:
+            cap, note = None, f"ปีแรกของการทำงาน (ครบ 1 ปี {_anniversary(employee.hire_date, 1):%d/%m/%Y}) สูตรเฉลี่ยตามสัดส่วนยังรอยืนยัน"
         row = {"type": lt, "used": used, "pending": waiting, "work_related": work_related, "cap": cap, "note": note,
                "paid_left": None, "over_cap": None}
         if cap is not None:
             row["paid_left"] = max(cap - used, Decimal(0))
             row["over_cap"] = max(used - cap, Decimal(0))
         rows.append(row)
-    return rows
-
-
-def _add_year(day):
-    try:
-        return day.replace(year=day.year + 1)
-    except ValueError:  # 29 Feb
-        return day.replace(year=day.year + 1, day=28)
+    return {"index": index, "start": start, "end": end, "rows": rows}

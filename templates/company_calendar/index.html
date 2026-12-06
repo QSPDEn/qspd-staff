@@ -22,10 +22,10 @@
 {% endif %}
 
 <h2>วันจ่ายค่าจ้างปี {{ year }}</h2>
-<p class="muted">กติกาที่ยืนยันแล้ว: ตัดยอด 26–10 จ่ายวันที่ 16, ตัดยอด 11–25 จ่ายวันที่ 1 ของเดือนถัดไป, ถ้าวันจ่ายตรงวันหยุดให้จ่ายก่อน 1 วัน</p>
+<p class="muted">กติกาที่ยืนยันแล้ว: ตัดยอด 26–10 จ่ายวันที่ 16, ตัดยอด 11–25 จ่ายวันที่ 1 ของเดือนถัดไป, ถ้าวันจ่ายตรงวันหยุดหรือวันหยุดประจำสัปดาห์ให้เลื่อนมาจ่ายก่อน (ถ้าวันก่อนหน้าก็หยุด เลื่อนต่อจนถึงวันทำงาน)</p>
 <div class="table-wrap"><table><tr><th>ตัดยอด</th><th>วันจ่ายตามกำหนด</th><th>วันจ่ายที่ระบบเสนอ</th><th>หมายเหตุ</th></tr>
 {% for r in schedule %}<tr><td>{{ r.start|date:"d/m/Y" }} – {{ r.end|date:"d/m/Y" }}</td><td>{{ r.scheduled|date:"D d/m/Y" }}</td>
 <td>{% if r.suggested != r.scheduled %}<b>{{ r.suggested|date:"D d/m/Y" }}</b>{% else %}{{ r.suggested|date:"D d/m/Y" }}{% endif %}</td>
-<td>{% for n in r.notes %}<span class="warn">{{ n }}</span><br>{% endfor %}</td></tr>{% endfor %}
+<td>{% for n in r.notes %}<span class="muted">{{ n }}</span><br>{% endfor %}</td></tr>{% endfor %}
 </table></div>
 {% endblock %}

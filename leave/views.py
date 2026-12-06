@@ -86,13 +86,14 @@ def request_cancel(request, pk):
 def employee_balance(request, employee_id):
     employee = get_object_or_404(Employee.objects.visible_to(request.user), pk=employee_id)
     try:
-        year = int(request.GET.get("year", ""))
+        on = datetime.date.fromisoformat(request.GET.get("on", ""))
     except ValueError:
-        year = datetime.date.today().year
-    reqs = LeaveRequest.objects.filter(employee=employee, start_date__year__lte=year, end_date__year__gte=year)
+        on = datetime.date.today()
+    info = services.balances(employee, on)
+    reqs = LeaveRequest.objects.filter(employee=employee, start_date__lte=info["end"], end_date__gte=info["start"])
     return render(request, "leave/balance.html", {
-        "employee": employee, "year": year, "rows": services.balances(employee, year),
-        "requests": reqs.select_related("leave_type"),
+        "employee": employee, "info": info, "rows": info["rows"], "requests": reqs.select_related("leave_type"),
+        "prev_on": info["start"] - datetime.timedelta(days=1), "next_on": info["end"] + datetime.timedelta(days=1),
     })
 
 

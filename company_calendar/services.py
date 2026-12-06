@@ -36,23 +36,23 @@ def working_days(start, end):
 
 
 def pay_date_for(scheduled):
-    """Apply the confirmed rule "if the pay date is a holiday, pay one day earlier".
+    """Confirmed rule: a pay date on a day off (announced holiday or weekly rest day) moves earlier.
 
-    Returns (suggested_date, notes). Only announced holidays move the date. A weekly rest day,
-    or a day before that is also a day off, is reported for HR to decide, because the user
-    has not said how those cases work.
+    The user confirmed one day earlier for holidays and "move earlier" for Sundays (6 Dec 2026).
+    When the day before is also a day off, the date keeps moving back to the nearest working day.
+    Returns (suggested_date, notes).
     """
     notes = []
-    holidays = holidays_between(scheduled - datetime.timedelta(days=1), scheduled)
+    holidays = holidays_between(scheduled - datetime.timedelta(days=14), scheduled)
     rest = rest_weekdays()
     suggested = scheduled
-    if scheduled in holidays:
-        suggested = scheduled - datetime.timedelta(days=1)
-        notes.append(f"วันจ่ายตรงวันหยุด ({holidays[scheduled]}) จึงเลื่อนมาจ่ายก่อน 1 วัน")
-        if suggested in holidays or suggested.weekday() in rest:
-            notes.append("วันก่อนหน้าก็เป็นวันหยุดด้วย ยังไม่มีกติกาสำหรับกรณีนี้ HR ต้องเลือกวันจ่ายเอง")
-    elif scheduled.weekday() in rest:
-        notes.append("วันจ่ายตรงวันหยุดประจำสัปดาห์ ยังไม่ได้ยืนยันว่าต้องเลื่อนหรือไม่")
+    while suggested in holidays or suggested.weekday() in rest:
+        reason = holidays.get(suggested) or "วันหยุดประจำสัปดาห์"
+        notes.append(f"{suggested:%d/%m} เป็นวันหยุด ({reason}) เลื่อนมาจ่ายก่อน")
+        suggested -= datetime.timedelta(days=1)
+        if scheduled - suggested > datetime.timedelta(days=14):
+            notes.append("ไม่พบวันทำงานภายใน 14 วันก่อนวันจ่าย HR ต้องกำหนดเอง")
+            return scheduled, notes
     return suggested, notes
 
 

@@ -43,8 +43,11 @@ def test_pay_date_moves_one_day_only_for_announced_holiday(hr):
     day, notes = cal.pay_date_for(D(2027, 1, 1))
     assert day == D(2026, 12, 31) and notes
     WeeklyRestDay.objects.create(weekday=6)
-    day, notes = cal.pay_date_for(D(2026, 8, 16))  # a Sunday: reported, not moved
-    assert day == D(2026, 8, 16) and "ยังไม่ได้ยืนยัน" in notes[0]
+    assert cal.pay_date_for(D(2026, 8, 16))[0] == D(2026, 8, 15)  # Sunday -> Saturday (confirmed 6 Dec 2026)
+    Holiday.objects.create(date=D(2026, 11, 30), name="ทดสอบ")
+    assert cal.pay_date_for(D(2026, 12, 1))[0] == D(2026, 12, 1)
+    Holiday.objects.create(date=D(2026, 12, 1), name="ทดสอบ 2")
+    assert cal.pay_date_for(D(2026, 12, 1))[0] == D(2026, 11, 28)  # keeps moving back past the Sunday 29th
 
 
 def test_working_days_skip_holidays_and_rest_days():
@@ -57,14 +60,14 @@ def test_sick_over_30_days_is_allowed_but_shown_over_cap(hr, emp):
     for start in (D(2026, 1, 5), D(2026, 3, 2)):
         r = _req(hr, emp, "sick", start, start + datetime.timedelta(days=19), evidence="provided")
         services.decide(hr, r.pk, True)
-    row = next(r for r in services.balances(emp, 2026) if r["type"].code == "sick")
+    row = next(r for r in services.balances(emp, D(2026, 6, 1))["rows"] if r["type"].code == "sick")
     assert row["used"] == 40 and row["paid_left"] == 0 and row["over_cap"] == 10
 
 
 def test_work_related_sickness_not_counted_against_paid_sick_days(hr, emp):
     r = _req(hr, emp, "sick", D(2026, 6, 1), D(2026, 6, 3), work_related="on")
     services.decide(hr, r.pk, True)
-    row = next(r for r in services.balances(emp, 2026) if r["type"].code == "sick")
+    row = next(r for r in services.balances(emp, D(2026, 6, 1))["rows"] if r["type"].code == "sick")
     assert row["used"] == 0 and row["work_related"] == 3
 
 
@@ -87,7 +90,7 @@ def test_overlap_and_closed_period_rejected(hr, emp):
 def test_annual_leave_before_one_year_waits_for_formula(hr, emp):
     emp.hire_date = D(2026, 3, 1)
     emp.save()
-    row = next(r for r in services.balances(emp, 2026, today=D(2026, 12, 6)) if r["type"].code == "annual")
+    row = next(r for r in services.balances(emp, D(2026, 12, 6))["rows"] if r["type"].code == "annual")
     assert row["cap"] is None and "รอยืนยัน" in row["note"]
 
 
@@ -101,8 +104,7 @@ def test_supervisor_limited_to_own_department(supervisor, emp):
         services.create_request(supervisor, form)
     emp.department.supervisors.add(supervisor)
     r = _req(supervisor, emp, "sick", D(2026, 6, 1), D(2026, 6, 1))
-    with pytest.raises(services.LeaveRejected):
-        services.decide(supervisor, r.pk, True)  # cannot approve own filing
+    assert services.decide(supervisor, r.pk, True).status == LeaveRequest.Status.APPROVED  # confirmed 6 Dec 2026
 
 
 def test_every_change_audited_and_pages_render(client, hr, emp):
@@ -126,3 +128,15 @@ def test_every_change_audited_and_pages_render(client, hr, emp):
 def test_decimal_days_stored(hr, emp):
     r = _req(hr, emp, "business", D(2026, 6, 1), D(2026, 6, 5))
     assert r.working_days == Decimal(5)
+
+
+def test_leave_year_runs_from_start_date(hr, emp):
+    emp.hire_date = D(2025, 3, 15)
+    emp.save()
+    assert services.leave_year(emp, D(2026, 3, 14)) == (1, D(2025, 3, 15), D(2026, 3, 14))
+    assert services.leave_year(emp, D(2026, 3, 15)) == (2, D(2026, 3, 15), D(2027, 3, 14))
+    r = _req(hr, emp, "sick", D(2026, 3, 9), D(2026, 3, 20))  # spans two leave years
+    services.decide(hr, r.pk, True)
+    first = next(x for x in services.balances(emp, D(2026, 1, 1))["rows"] if x["type"].code == "sick")
+    second = next(x for x in services.balances(emp, D(2026, 6, 1))["rows"] if x["type"].code == "sick")
+    assert first["used"] == 6 and second["used"] == 6  # no rest days configured, so every date counts
