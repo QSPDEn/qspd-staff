@@ -2,14 +2,21 @@
 {% block content %}
 <h1>ชุดนำเข้า #{{ batch.pk }} <small class="muted">{{ batch.get_status_display }}</small></h1>
 <div class="card">
-<p>ไฟล์: {{ batch.file.original_name }} · ขนาด {{ batch.file.size }} ไบต์ · SHA-256 <small>{{ batch.file.sha256|slice:":16" }}…</small></p>
+<p>ไฟล์: <a href="{% url 'attendance_import:download' batch.pk %}">{{ batch.file.original_name }}</a> · ขนาด {{ batch.file.size }} ไบต์ · SHA-256 <small>{{ batch.file.sha256|slice:":16" }}…</small></p>
 <p>ชนิดแหล่งข้อมูล: {{ batch.get_source_type_display }}</p>
+{% if is_report %}
+<p>ช่วงวันที่ในไฟล์: <b>{{ batch.date_from|date:"d/m/Y" }} – {{ batch.date_to|date:"d/m/Y" }}</b> (วันที่อ่านจากคอลัมน์ "วันที่" ในไฟล์ทีละแถว)</p>
+<p>{{ report_stats.rows }} แถว · {{ report_stats.employees }} รหัส · {{ report_stats.dates }} วัน · มีนาทีสาย {{ report_stats.late }} แถว · มีนาที OT {{ report_stats.ot }} แถว · มีข้อความ "อื่น" {{ report_stats.other }} แถว</p>
+<p class="warn">คอลัมน์ "ขาด" = Y มี {{ report_stats.absent_flag }} แถว นี่คือค่าที่โปรแกรมเครื่องสแกนคำนวณเอง ระบบเก็บไว้ตามไฟล์ แต่ยังไม่ถือว่าเป็นการขาดงาน เพราะพบ Y ในวันหยุดด้วย (เช่น 1 พ.ค.)</p>
+<p class="muted">ไฟล์นี้เป็นรายงานที่โปรแกรมคำนวณแล้ว ไม่ใช่ข้อมูลสแกนดิบ ระบบไม่สร้างเวลาสแกนดิบจากไฟล์นี้</p>
+{% else %}
 <p>จำนวนแถวตามชีต: Report {{ batch.sheet_counts.Report|default:0 }} (สแกนแล้ว) · Absent {{ batch.sheet_counts.Absent|default:0 }} (ยังไม่สแกน ณ เวลาที่ออกรายงาน) · Late {{ batch.sheet_counts.Late|default:0 }} (สายตามรายงาน)</p>
+{% endif %}
 {% if batch.data_date %}<p>วันที่ข้อมูลที่ HR ยืนยัน: <b>{{ batch.data_date|date:"d/m/Y" }}</b> โดย {{ batch.confirmed_by }}</p>{% endif %}
 {% for o in batch.file.observations %}<p class="muted">ข้อสังเกต: {{ o }}</p>{% endfor %}
 {% for w in batch.warnings %}<p class="warn">คำเตือน: {{ w }}</p>{% endfor %}
 {% for e in batch.errors %}<p class="bad">ข้อผิดพลาด {{ e.sheet }} แถว {{ e.row|default:"-" }}: {{ e.message }}</p>{% endfor %}
-{% if unmatched %}<p class="warn">รหัสที่ยังไม่มีในทะเบียนพนักงาน {{ unmatched.count }} แถว ข้อมูลจะเก็บไว้และผูกกับพนักงานอัตโนมัติเมื่อเพิ่มรหัสเครื่องสแกนในทะเบียน</p>{% endif %}
+{% if unmatched %}<p class="warn">รหัสที่ยังไม่มีในทะเบียนพนักงาน {{ unmatched.count }} รหัส ข้อมูลจะเก็บไว้และผูกกับพนักงานอัตโนมัติเมื่อเพิ่มรหัสเครื่องสแกนในทะเบียน</p>{% endif %}
 {% if truncated %}<p class="muted">ชื่อที่เครื่องสแกนตัดให้สั้น (ลงท้ายด้วย ^) {{ truncated }} แถว ระบบจับคู่ด้วยรหัสเท่านั้น</p>{% endif %}
 {% if batch.result_summary %}
 <p>ผลการยืนยัน: ใช้งาน {{ batch.result_summary.active }} · ซ้ำกับข้อมูลเดิม {{ batch.result_summary.duplicate }} · ขัดแย้งรอตัดสิน {{ batch.result_summary.pending_conflict }}</p>
@@ -20,7 +27,7 @@
 
 {% if batch.status == "parsed" and perms.attendance_import.confirm_importbatch %}
 <form method="post" action="{% url 'attendance_import:confirm' batch.pk %}" class="card">{% csrf_token %}
-<p>ไฟล์นี้ไม่มีคอลัมน์วันที่ {% if batch.suggested_date %}ระบบเดาจากชื่อไฟล์ว่าเป็น {{ batch.suggested_date|date:"d/m/Y" }} {% endif %}กรุณายืนยันวันที่ก่อนบันทึก</p>
+{% if is_report %}<p>ไฟล์นี้มีวันที่ในทุกแถว กรุณาตรวจช่วงวันที่และจำนวนแถวด้านบนก่อนบันทึก</p>{% else %}<p>ไฟล์นี้ไม่มีคอลัมน์วันที่ {% if batch.suggested_date %}ระบบเดาจากชื่อไฟล์ว่าเป็น {{ batch.suggested_date|date:"d/m/Y" }} {% endif %}กรุณายืนยันวันที่ก่อนบันทึก</p>{% endif %}
 {{ confirm_form.as_p }}<button>ยืนยันและบันทึก</button>
 </form>
 {% endif %}
@@ -32,14 +39,22 @@
 </table></div>
 {% endif %}
 
-<h2>แถวในไฟล์</h2>
+<h2>แถวในไฟล์{% if records_hidden %} <small class="muted">(แสดง {{ records|length }} แถวแรก อีก {{ records_hidden }} แถวดูได้ที่หน้ารายคน)</small>{% endif %}</h2>
 <div class="table-wrap"><table>
+{% if is_report %}
+<tr><th>วันที่</th><th>รหัส</th><th>ชื่อในไฟล์</th><th>เข้า</th><th>ออก</th><th>สาย</th><th>ออกก่อน</th><th>OT</th><th>ขาด (ตามโปรแกรม)</th><th>อื่น</th><th>สถานะ</th></tr>
+{% for r in records %}
+<tr><td>{{ r.data_date|date:"d/m/Y" }}</td><td><a href="{% url 'attendance_import:person' r.scanner_code %}">{{ r.scanner_code }}</a></td><td>{{ r.employee.full_name|default:r.name_clean }}</td>
+<td>{{ r.in_time|time:"H:i"|default:"" }}</td><td>{{ r.out_time|time:"H:i"|default:"" }}</td><td>{{ r.late_minutes|default_if_none:"" }}</td><td>{{ r.early_minutes|default_if_none:"" }}</td><td>{{ r.ot_minutes|default_if_none:"" }}</td><td>{% if r.absent_flag %}Y{% endif %}</td><td>{{ r.other_text }}</td><td>{{ r.get_state_display }}</td></tr>
+{% endfor %}
+{% else %}
 <tr><th>ชีต</th><th>แถว</th><th>รหัส</th><th>ชื่อในไฟล์</th><th>พนักงานในระบบ</th><th>เข้า</th><th>ออก</th><th>สาย (นาที)</th><th>สถานะ</th></tr>
 {% for r in records %}
 <tr><td>{{ r.sheet }}</td><td>{{ r.row_number }}</td><td>{{ r.scanner_code }}</td><td>{{ r.name_clean }}{% if r.name_truncated %} <span class="muted">(ถูกตัด)</span>{% endif %}</td>
 <td>{% if r.employee %}<a href="{% url 'employees:detail' r.employee.pk %}">{{ r.employee.full_name }}</a>{% else %}<span class="warn">ไม่พบ</span>{% endif %}</td>
 <td>{{ r.in_time|time:"H:i"|default:"" }}</td><td>{{ r.out_time|time:"H:i"|default:"" }}</td><td>{{ r.late_minutes|default_if_none:"" }}</td><td>{{ r.get_state_display }}</td></tr>
 {% endfor %}
+{% endif %}
 </table></div>
 
 {% if batch.status != "cancelled" and batch.status != "failed" and perms.attendance_import.cancel_importbatch %}

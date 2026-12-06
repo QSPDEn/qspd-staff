@@ -4,7 +4,14 @@
 <form method="get" class="card"><input type="date" name="date" value="{{ day|date:'Y-m-d' }}"><button>ดู</button></form>
 <p class="muted">หน้านี้แสดงตามที่ไฟล์จากเครื่องสแกนระบุเท่านั้น "ยังไม่สแกน" ไม่ใช่ "ขาดงาน" การยืนยันขาดงานต้องตรวจวันลา วันหยุด วันเริ่ม/สิ้นสุดงาน และการแก้เวลาก่อน (ระยะ A4)</p>
 {% if pending_conflicts %}<p class="warn">วันนี้มีข้อมูลขัดแย้งรอตัดสิน {{ pending_conflicts }} รายการ</p>{% endif %}
-<h2>สแกนแล้ว ({{ scanned|length }})</h2>
+{% if report %}
+<h2>จากรายงานเข้าออก (โปรแกรมเครื่องสแกนคำนวณ) ({{ report|length }})</h2>
+<p class="muted">ไฟล์ชนิดนี้มีเฉพาะบางคนในบางวัน คอลัมน์ "ขาด" เป็นค่าจากโปรแกรม ยังไม่ยืนยัน</p>
+<div class="table-wrap"><table><tr><th>รหัส</th><th>ชื่อ</th><th>เข้า</th><th>ออก</th><th>สาย</th><th>ออกก่อน</th><th>OT</th><th>ขาดตามโปรแกรม (ยังไม่ยืนยัน)</th><th>อื่น</th></tr>
+{% for r in report %}<tr><td><a href="{% url 'attendance_import:person' r.scanner_code %}">{{ r.scanner_code }}</a></td><td>{{ r.employee.full_name|default:r.name_clean }}</td><td>{{ r.in_time|time:"H:i"|default:"" }}</td><td>{{ r.out_time|time:"H:i"|default:"" }}</td><td>{{ r.late_minutes|default_if_none:"" }}</td><td>{{ r.early_minutes|default_if_none:"" }}</td><td>{{ r.ot_minutes|default_if_none:"" }}</td><td>{% if r.absent_flag %}Y{% endif %}</td><td>{{ r.other_text }}</td></tr>{% endfor %}
+</table></div>
+{% endif %}
+<h2>ไฟล์สรุปรายวัน: สแกนแล้ว ({{ scanned|length }})</h2>
 <div class="table-wrap"><table><tr><th>รหัส</th><th>ชื่อ</th><th>เข้า</th><th>ออก (ตามไฟล์)</th></tr>
 {% for r in scanned %}<tr><td>{{ r.scanner_code }}</td><td>{{ r.employee.full_name|default:r.name_clean }}</td><td>{{ r.in_time|time:"H:i" }}</td><td>{{ r.out_time|time:"H:i"|default:"" }}</td></tr>{% endfor %}
 </table></div>

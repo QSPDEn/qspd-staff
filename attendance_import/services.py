@@ -10,8 +10,9 @@ Rules (confirmed with the user, 4 Dec 2026):
 """
 
 import hashlib
+import os
+import tempfile
 
-from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -20,8 +21,8 @@ from core import audit
 from employees.models import Employee
 from payroll.models import is_date_locked
 
-from .models import DailySummaryRecord, ImportBatch, ImportConflict, ImportFile, SourceType
-from .parsers import daily_summary
+from .models import DailySummaryRecord, _plain, ImportBatch, ImportConflict, ImportFile, SourceType
+from .parsers import attendance_report, daily_summary
 
 R = DailySummaryRecord
 
@@ -43,20 +44,43 @@ def upload_and_parse(actor, filename, data):
             f"ไฟล์นี้เคยนำเข้าแล้ว (ชุด #{existing.batch.pk} ชื่อไฟล์ {existing.original_name}) จึงไม่นำเข้าซ้ำ"
         )
 
-    import_file = ImportFile(sha256=digest, original_name=filename, size=len(data), uploaded_by=actor)
-    import_file.stored_file.save(f"{digest}.xlsx", ContentFile(data), save=False)
-    import_file.save()
-
+    ext = ".xls" if data[:4] == b"\xd0\xcf\x11\xe0" else ".xlsx"
+    import_file = ImportFile.objects.create(sha256=digest, original_name=filename, size=len(data), uploaded_by=actor,
+                                            content=data)
+    # Parsers read from a path; the copy is temporary because the database holds the original.
+    fd, path = tempfile.mkstemp(suffix=ext)
     try:
-        result = daily_summary.parse_workbook(import_file.stored_file.path, filename)
-    except daily_summary.NotDailySummary as exc:
-        batch = ImportBatch.objects.create(
-            file=import_file, source_type=SourceType.DAILY_SUMMARY, status=ImportBatch.Status.FAILED,
-            errors=[{"sheet": "", "row": None, "message": str(exc)}],
-        )
-        audit.record(actor, "import.upload_failed", batch, after={"error": str(exc), "file": filename})
-        return batch
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        return _parse_and_stage(actor, import_file, path, filename)
+    finally:
+        os.unlink(path)
 
+
+def _parse_and_stage(actor, import_file, path, filename):
+    failures = []
+    try:
+        return _stage_daily_summary(actor, import_file, daily_summary.parse_workbook(path, filename))
+    except daily_summary.NotDailySummary as exc:
+        failures.append(f"ไฟล์สรุปรายวัน: {exc}")
+    try:
+        return _stage_report(actor, import_file, attendance_report.parse_report(path))
+    except attendance_report.NotAttendanceReport as exc:
+        failures.append(f"รายงานเข้าออก: {exc}")
+
+    batch = ImportBatch.objects.create(
+        file=import_file, source_type=SourceType.DAILY_SUMMARY, status=ImportBatch.Status.FAILED,
+        errors=[{"sheet": "", "row": None, "message": "ไม่รู้จักรูปแบบไฟล์ " + " / ".join(failures)}],
+    )
+    audit.record(actor, "import.upload_failed", batch, after={"errors": failures, "file": filename})
+    return batch
+
+
+def _employee_ids(codes):
+    return dict(Employee.objects.filter(scanner_code__in=set(codes)).values_list("scanner_code", "pk"))
+
+
+def _stage_daily_summary(actor, import_file, result):
     import_file.file_metadata = result.metadata
     import_file.observations = result.observations
     import_file.save(update_fields=["file_metadata", "observations"])
@@ -68,9 +92,7 @@ def upload_and_parse(actor, filename, data):
         sheet_counts=result.sheet_counts,
     )
     if not result.errors:
-        employees = dict(
-            Employee.objects.filter(scanner_code__in={r.scanner_code for r in result.rows}).values_list("scanner_code", "pk")
-        )
+        employees = _employee_ids(r.scanner_code for r in result.rows)
         R.objects.bulk_create([
             R(
                 batch=batch, sheet=r.sheet, row_number=r.row_number, kind=r.kind,
@@ -83,19 +105,52 @@ def upload_and_parse(actor, filename, data):
             for r in result.rows
         ])
     audit.record(actor, "import.upload", batch, after={
-        "file": filename, "sha256": digest, "status": status, "sheet_counts": result.sheet_counts,
-        "errors": len(result.errors),
+        "file": import_file.original_name, "sha256": import_file.sha256, "source_type": batch.source_type,
+        "status": status, "sheet_counts": result.sheet_counts, "errors": len(result.errors),
+    })
+    return batch
+
+
+def _stage_report(actor, import_file, result):
+    import_file.file_metadata = result.metadata
+    import_file.observations = result.observations
+    import_file.save(update_fields=["file_metadata", "observations"])
+
+    status = ImportBatch.Status.FAILED if result.errors else ImportBatch.Status.PARSED
+    batch = ImportBatch.objects.create(
+        file=import_file, source_type=SourceType.ATTENDANCE_REPORT, status=status,
+        errors=result.errors, warnings=result.warnings, date_from=result.date_from, date_to=result.date_to,
+        sheet_counts={"rows": len(result.rows)},
+    )
+    if not result.errors:
+        employees = _employee_ids(r.scanner_code for r in result.rows)
+        R.objects.bulk_create([
+            R(
+                batch=batch, sheet="", row_number=r.row_number, kind=R.Kind.REPORT_DAY, group=R.Group.REPORT,
+                scanner_code=r.scanner_code, employee_id=employees.get(r.scanner_code), data_date=r.date,
+                name_raw=r.name_raw, name_clean=r.name_clean, name_truncated=r.name_truncated,
+                scheduled_in=r.scheduled_in, scheduled_out=r.scheduled_out, in_time=r.in_time, out_time=r.out_time,
+                late_minutes=r.late_minutes, early_minutes=r.early_minutes, ot_minutes=r.ot_minutes,
+                total_minutes=r.total_minutes, actual_minutes=r.actual_minutes, ot_count=r.ot_count,
+                absent_flag=r.absent_flag, other_text=r.other_text, raw=r.raw,
+            )
+            for r in result.rows
+        ], batch_size=1000)
+    audit.record(actor, "import.upload", batch, after={
+        "file": import_file.original_name, "sha256": import_file.sha256, "source_type": batch.source_type,
+        "status": status, "rows": len(result.rows), "errors": len(result.errors),
+        "date_from": result.date_from.isoformat() if result.date_from else None,
+        "date_to": result.date_to.isoformat() if result.date_to else None,
     })
     return batch
 
 
 def _differences(existing, incoming):
     out = {}
-    for f in R.VALUE_FIELDS:
+    for f in existing.value_fields:
         a, b = getattr(existing, f), getattr(incoming, f)
         if a != b:
-            out[f] = {"existing": a.isoformat() if hasattr(a, "isoformat") else a,
-                      "incoming": b.isoformat() if hasattr(b, "isoformat") else b}
+            out[f] = {"existing": _plain(a), "incoming": _plain(b)}
     return out
 
 
@@ -130,40 +185,61 @@ def _place(record):
     return record.state
 
 
+def _locked_dates(dates):
+    return sorted(d for d in set(dates) if d is not None and is_date_locked(d))
+
+
 @transaction.atomic
-def confirm_batch(actor, batch_id, data_date):
+def confirm_batch(actor, batch_id, data_date=None):
+    """Daily summary: HR supplies the date. Attendance report: each row carries its own date."""
     batch = ImportBatch.objects.select_for_update().get(pk=batch_id)
     if batch.status != ImportBatch.Status.PARSED:
         raise ImportRejected("ยืนยันได้เฉพาะชุดที่อ่านไฟล์ผ่านและยังไม่ยืนยัน")
-    if is_date_locked(data_date):
-        raise ImportRejected("วันที่นี้อยู่ในงวดค่าจ้างที่ปิดแล้ว จึงนำเข้าไม่ได้")
+    is_report = batch.source_type == SourceType.ATTENDANCE_REPORT
+    if not is_report and data_date is None:
+        raise ImportRejected("ต้องระบุวันที่ของข้อมูล")
+
+    if is_report:
+        locked = _locked_dates(batch.records.values_list("data_date", flat=True).distinct())
+    else:
+        locked = _locked_dates([data_date])
+    if locked:
+        raise ImportRejected(
+            "มีวันที่อยู่ในงวดค่าจ้างที่ปิดแล้ว จึงนำเข้าไม่ได้: " + ", ".join(d.strftime("%d/%m/%Y") for d in locked[:10])
+        )
 
     counts = {state: 0 for state in R.State.values}
-    for record in batch.records.order_by("sheet", "row_number"):
-        record.data_date = data_date
+    for record in batch.records.order_by("data_date", "sheet", "row_number"):
+        if not is_report:
+            record.data_date = data_date
         record.fingerprint = record.compute_fingerprint()
         record.save(update_fields=["data_date", "fingerprint"])
         counts[_place(record)] += 1
 
-    previous_codes = set(
-        R.objects.filter(data_date=data_date, state=R.State.ACTIVE, group=R.Group.PRESENCE)
-        .exclude(batch=batch).values_list("scanner_code", flat=True)
-    )
-    missing = sorted(previous_codes - set(batch.records.values_list("scanner_code", flat=True)))
-
-    batch.status = ImportBatch.Status.CONFIRMED
-    batch.data_date = data_date
-    batch.confirmed_by = actor
-    batch.confirmed_at = timezone.now()
-    batch.result_summary = {
+    summary = {
         "active": counts[R.State.ACTIVE],
         "duplicate": counts[R.State.DUPLICATE],
         "pending_conflict": counts[R.State.PENDING_CONFLICT],
-        "codes_in_earlier_data_but_not_in_this_file": missing,
         "unmatched_codes": sorted(set(batch.records.filter(employee__isnull=True).values_list("scanner_code", flat=True))),
     }
+    if not is_report:
+        previous_codes = set(
+            R.objects.filter(data_date=data_date, state=R.State.ACTIVE, group=R.Group.PRESENCE)
+            .exclude(batch=batch).values_list("scanner_code", flat=True)
+        )
+        summary["codes_in_earlier_data_but_not_in_this_file"] = sorted(
+            previous_codes - set(batch.records.values_list("scanner_code", flat=True))
+        )
+        batch.data_date = data_date
+
+    batch.status = ImportBatch.Status.CONFIRMED
+    batch.confirmed_by = actor
+    batch.confirmed_at = timezone.now()
+    batch.result_summary = summary
     batch.save()
-    audit.record(actor, "import.confirm", batch, after={"data_date": data_date.isoformat(), **batch.result_summary})
+    audit.record(actor, "import.confirm", batch, after={
+        "data_date": data_date.isoformat() if data_date else None, **summary,
+    })
     return batch
 
 
@@ -213,7 +289,7 @@ def cancel_batch(actor, batch_id, reason):
     batch = ImportBatch.objects.select_for_update().get(pk=batch_id)
     if batch.status == ImportBatch.Status.CANCELLED:
         raise ImportRejected("ชุดนี้ถูกยกเลิกไปแล้ว")
-    if batch.data_date and is_date_locked(batch.data_date):
+    if _locked_dates(batch.records.exclude(data_date=None).values_list("data_date", flat=True).distinct()):
         raise ImportRejected("ชุดนี้มีข้อมูลในงวดค่าจ้างที่ปิดแล้ว จึงยกเลิกไม่ได้")
 
     records = list(R.objects.select_for_update().filter(batch=batch))

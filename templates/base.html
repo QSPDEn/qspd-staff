@@ -28,6 +28,7 @@ input,select,textarea{font:inherit;padding:4px 6px}
     {% if perms.employees.view_employee %}<a href="{% url 'employees:list' %}">พนักงาน</a>{% endif %}
     {% if perms.attendance_import.view_importbatch %}<a href="{% url 'attendance_import:list' %}">นำเข้าไฟล์สแกน</a>{% endif %}
     {% if perms.attendance_import.view_dailysummaryrecord %}<a href="{% url 'attendance_import:daily' %}">ข้อมูลรายวันจากไฟล์</a>{% endif %}
+    {% if perms.attendance_import.view_all_attendance %}<a href="{% url 'attendance_import:people' %}">รายคนจากไฟล์</a>{% endif %}
     {% if perms.core.view_auditlog %}<a href="{% url 'audit_log' %}">ประวัติการแก้ไข</a>{% endif %}
     <span class="muted" style="margin-left:auto">{{ user.get_username }}</span>
     <form method="post" action="{% url 'logout' %}" style="display:inline">{% csrf_token %}<button class="secondary">ออกจากระบบ</button></form>

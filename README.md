@@ -30,3 +30,16 @@ python manage.py runserver
 python -m pytest
 ```
 ค่าตั้งค่าทั้งหมดอยู่ใน `.env.example`
+
+## ขึ้นระบบบน Render + Supabase
+ฐานข้อมูลใช้ Supabase (PostgreSQL) เว็บรันบน Render แบบฟรี
+1. Supabase: สร้างโปรเจกต์ (แนะนำภูมิภาค Singapore) → ปุ่ม Connect → เลือก **Session pooler** แล้วคัดลอก connection string
+   (รูปแบบ `postgresql://postgres.<ref>:<รหัสผ่าน>@aws-…pooler.supabase.com:5432/postgres`) ใส่รหัสผ่านฐานข้อมูลแทน `[YOUR-PASSWORD]` แล้วต่อท้ายด้วย `?sslmode=require`
+   ห้ามใช้ Direct connection (`db.<ref>.supabase.co`) เพราะเป็น IPv6 ซึ่ง Render เชื่อมไม่ได้
+   ถ้ารหัสผ่านมีอักขระพิเศษ เช่น `@ : / ?` ต้องเข้ารหัสแบบ URL (เช่น `@` → `%40`)
+2. Render: เชื่อมบัญชี GitHub → New → Blueprint → เลือก repo นี้ (สาขา `main`)
+3. ตอนสร้างจะถาม 3 ค่า: `DATABASE_URL` (จากข้อ 1), `QSPD_ADMIN_USERNAME`, `QSPD_ADMIN_PASSWORD` (อย่างน้อย 10 ตัวอักษร ใช้สร้างผู้ใช้คนแรกตอนที่ยังไม่มีผู้ใช้)
+4. รอ deploy เสร็จ แล้วเปิด `https://<ชื่อ>.onrender.com`
+
+ข้อจำกัดแบบฟรี: เว็บ Render หลับเมื่อไม่มีคนใช้ 15 นาที (เปิดครั้งถัดไปรอราว 1 นาที), Supabase แบบฟรีพักโปรเจกต์เมื่อไม่มีการใช้งาน 1 สัปดาห์ (ข้อมูลไม่หาย กด Resume ในหน้า Supabase), ไม่มีสำรองข้อมูลอัตโนมัติ, ฐานข้อมูล 500 MB
+ระบบรัน `migrate` ทุกครั้งที่ deploy และเชื่อถือโดเมน onrender.com อัตโนมัติ ถ้าใช้โดเมนของบริษัทเอง ให้เพิ่ม `QSPD_ALLOWED_HOSTS` และ `QSPD_CSRF_TRUSTED_ORIGINS`

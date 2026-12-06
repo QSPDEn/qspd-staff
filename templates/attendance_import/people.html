@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>รหัสที่พบในไฟล์สแกน ({{ rows|length }})</h1>
+<p class="muted">นับจากแถวที่ใช้งานอยู่ของทุกไฟล์ที่ยืนยันแล้ว ตัวเลขเป็นค่าตามไฟล์ ไม่ใช่ผลการตรวจขาด/สาย</p>
+<div class="table-wrap"><table>
+<tr><th>รหัส</th><th>ชื่อในไฟล์</th><th>ทะเบียนพนักงาน</th><th>แถว</th><th>มีสาย</th><th>มี OT</th><th>ขาดตามโปรแกรม (ยังไม่ยืนยัน)</th><th>ข้อมูลล่าสุด</th></tr>
+{% for p in rows %}<tr><td><a href="{% url 'attendance_import:person' p.scanner_code %}">{{ p.scanner_code }}</a></td><td>{{ p.name }}</td>
+<td>{% if p.employee %}<a href="{% url 'employees:detail' p.employee.pk %}">{{ p.employee.employee_code }}</a>{% else %}<span class="warn">ยังไม่มี</span>{% endif %}</td>
+<td>{{ p.rows }}</td><td>{{ p.late }}</td><td>{{ p.ot }}</td><td>{{ p.flagged_absent }}</td><td>{{ p.last|date:"d/m/Y" }}</td></tr>{% endfor %}
+</table></div>
+{% endblock %}
