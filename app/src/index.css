@@ -62,3 +62,9 @@ dl.kv dd { margin: 0; }
 code { background: #eef2f6; padding: 1px 4px; border-radius: 4px; }
 .warn { color: #b54708; }
 .thumb.expired { font-size: .6rem; line-height: 1.1; text-align: center; color: var(--muted); padding: 2px; background: #f2f4f7; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.slip td { padding: 6px 8px; }
+table.slip th { position: static; text-align: left; }
+table.slip tr.total td { font-weight: 600; border-top: 2px solid var(--line); }
+table.slip tr.net td { font-weight: 700; font-size: 1.1rem; color: var(--ok); background: #e8f3ec; }
+.slip-preview { background: #fff; max-height: 92vh; }
