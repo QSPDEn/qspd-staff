@@ -1,10 +1,9 @@
 import { readSheet } from 'read-excel-file/browser'
 import writeExcelFile from 'write-excel-file/browser'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import type { Employee } from '../../auth/AuthContext'
 import {
-  baht, LABEL, monthPeriod, parseCsv, pdfPath, rowsFromTable, sha256Hex, templateTable, toCsv,
-  type ImportRow, type PayPeriod, type Payslip,
+  baht, draftPdfPath, LABEL, monthPeriod, parseCsv, rowsFromTable, sha256Hex, templateTable, toCsv,
+  type ImportRow, type PayPeriod, type Payslip, type PayslipDraft,
 } from '../../lib/payslip'
 import { slipPdf, slipPreviewUrl } from '../../lib/slipRender'
 import { supabase } from '../../lib/supabase'
@@ -13,12 +12,23 @@ import { dateText, timeText } from '../../lib/time'
 
 const BUCKET = 'staff-payroll'
 type Issue = { row: number | null; field: string | null; message: string }
-type DryRun = { ok: boolean; errors: Issue[]; warnings: Issue[]; summary?: { rows: number; replace: number; total_income: number; total_deduction: number; net_pay: number } }
+type DryRun = { ok: boolean; errors: Issue[]; warnings: Issue[]; summary?: { rows: number; replace: number; changed?: number; same_as_published?: number; total_income: number; total_deduction: number; net_pay: number } }
+/** Only what payroll needs (staff.payroll_employees); payroll gets no access to the employee register itself. */
+type PayrollPerson = { id: string; employee_code: string; full_name: string; department: string | null; active: boolean }
+/** One line of the review table: the published slip and/or the draft waiting to be published. */
+type Line = { employee_id: string; published: Payslip | null; draft: PayslipDraft | null }
 type Pending = { file: File; sha: string; rows: ImportRow[]; result: DryRun; parseNotes: string[] }
 type Event = { id: number; at: string; action: string; note: string | null; employee_id: string | null; actor: string | null }
 
 const ACTION: Record<string, string> = {
-  create_period: 'สร้างงวด', import: 'นำเข้า', replace: 'แทนที่ (ก่อนเผยแพร่)', revise: 'แก้ไขหลังเผยแพร่', pdf: 'สร้าง PDF', publish: 'เผยแพร่',
+  create_period: 'สร้างงวด', import: 'นำเข้า', replace: 'แทนที่ (ก่อนเผยแพร่)', revise: 'แก้ไขหลังเผยแพร่', pdf: 'สร้าง PDF',
+  draft: 'นำเข้าเป็นฉบับร่าง', draft_pdf: 'สร้าง PDF ฉบับร่าง', discard: 'ยกเลิกฉบับร่าง', publish_slip: 'เผยแพร่สลิป',
+  publish: 'เผยแพร่งวด', migrate: 'ปรับข้อมูลตอนอัปเดตระบบ',
+}
+
+/** Draft as the slip it will become: revision = next revision once published. */
+function asSlip(d: PayslipDraft, published: Payslip | null, periodPublished: boolean): Payslip {
+  return { ...d, revision: published ? published.revision + (periodPublished ? 1 : 0) : 0 }
 }
 
 function download(blob: Blob, name: string) {
@@ -32,8 +42,9 @@ function download(blob: Blob, name: string) {
 export function PayrollPage() {
   const [periods, setPeriods] = useState<PayPeriod[]>([])
   const [periodId, setPeriodId] = useState<string>('')
-  const [employees, setEmployees] = useState<Employee[]>([])
+  const [employees, setEmployees] = useState<PayrollPerson[]>([])
   const [slips, setSlips] = useState<Payslip[]>([])
+  const [drafts, setDrafts] = useState<PayslipDraft[]>([])
   const [events, setEvents] = useState<Event[]>([])
   const [company, setCompany] = useState('QSPD')
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -50,24 +61,27 @@ export function PayrollPage() {
   const loadPeriods = useCallback(async () => {
     const [p, e, s] = await Promise.all([
       supabase.from('pay_periods').select('*').order('start_date', { ascending: false }),
-      supabase.from('employees').select('*').order('employee_code'),
+      supabase.rpc('payroll_employees'),
       supabase.from('settings').select('company_name').single(),
     ])
     if (p.error) return setMsg({ ok: false, text: errorText(p.error) })
     setPeriods((p.data ?? []) as PayPeriod[])
-    setEmployees((e.data ?? []) as Employee[])
+    if (e.error) return setMsg({ ok: false, text: errorText(e.error) })
+    setEmployees((e.data ?? []) as PayrollPerson[])
     if (s.data?.company_name) setCompany(s.data.company_name)
   }, [])
 
   const loadPeriod = useCallback(async (id: string) => {
     if (!id) return
-    const [s, ev] = await Promise.all([
+    const [s, d, ev] = await Promise.all([
       supabase.from('payslips').select('*').eq('period_id', id),
+      supabase.from('payslip_drafts').select('*').eq('period_id', id),
       supabase.from('payslip_events').select('id, at, action, note, employee_id, actor').eq('period_id', id).order('at', { ascending: false }).limit(200),
     ])
-    setSlips(((s.data ?? []) as Payslip[]).sort((a, b) => (byId[a.employee_id]?.employee_code ?? '').localeCompare(byId[b.employee_id]?.employee_code ?? '')))
+    setSlips((s.data ?? []) as Payslip[])
+    setDrafts((d.data ?? []) as PayslipDraft[])
     setEvents((ev.data ?? []) as Event[])
-  }, [byId])
+  }, [])
 
   useEffect(() => { loadPeriods() }, [loadPeriods])
   useEffect(() => { loadPeriod(periodId) }, [periodId, loadPeriod])
@@ -148,7 +162,7 @@ export function PayrollPage() {
         setPending({ ...pending, result: r })
         throw new Error('ข้อมูลไม่ผ่านการตรวจ ไม่มีการนำเข้า')
       }
-      setMsg({ ok: true, text: `นำเข้าแล้ว ${r.summary?.rows ?? 0} คน${period.status === 'published' ? ' ต้องกด “สร้าง PDF และเผยแพร่” อีกครั้งเพื่อให้พนักงานเห็นฉบับแก้ไข' : ''}` })
+      setMsg({ ok: true, text: `นำเข้าเป็นฉบับร่างแล้ว ${r.summary?.rows ?? 0} คน (เปลี่ยนจริง ${r.summary?.changed ?? 0} คน) พนักงาน${period.status === 'published' ? 'ยังเห็นฉบับเดิม' : 'ยังไม่เห็น'}จนกว่าจะกด “สร้าง PDF และเผยแพร่”` })
       setPending(null)
       setReason('')
       await loadPeriod(period.id)
@@ -158,38 +172,68 @@ export function PayrollPage() {
     setBusy(null)
   }
 
+  /**
+   * Renders and attaches a PDF for every draft version that has none, then publishes exactly
+   * the versions shown on screen. The server swaps data + PDF of the whole period in one
+   * transaction and refuses if any draft changed meanwhile (e.g. an import from another tab),
+   * so a failure here leaves the published slips untouched.
+   */
   async function publish() {
     if (!period) return
-    const todo = slips.filter((s) => !s.pdf_path)
-    if (!confirm(`สร้าง PDF ${todo.length} ใบ และเผยแพร่งวด “${period.name}” ให้พนักงาน ${slips.length} คนเห็นสลิปของตัวเอง?`)) return
+    const shown = drafts
+    const todo = shown.filter((d) => !d.pdf_path)
+    const verb = period.status === 'published' ? `เผยแพร่ฉบับแก้ไข ${shown.length} คน` : `เผยแพร่งวด “${period.name}” ให้พนักงาน ${shown.length} คน`
+    if (!confirm(`สร้าง PDF ${todo.length} ใบ และ${verb}?`)) return
     setMsg(null)
     try {
       let n = 0
-      for (const s of todo) {
-        const person = byId[s.employee_id]
+      for (const d of todo) {
+        const person = byId[d.employee_id]
         setBusy(`กำลังสร้าง PDF ${++n}/${todo.length}…`)
-        const pdf = await slipPdf(company, period, person, s)
-        const path = pdfPath(s)
-        const up = await supabase.storage.from(BUCKET).upload(path, pdf, { contentType: 'application/pdf', upsert: true })
+        const pdf = await slipPdf(company, period, person, asSlip(d, publishedBy[d.employee_id] ?? null, period.status === 'published'))
+        const path = draftPdfPath(d)
+        const up = await supabase.storage.from(BUCKET).upload(path, pdf, { contentType: 'application/pdf', upsert: false })
         if (up.error) throw up.error
-        const { error } = await supabase.rpc('set_payslip_pdf', { p_payslip_id: s.id, p_revision: s.revision, p_path: path })
+        const { error } = await supabase.rpc('attach_draft_pdf', {
+          p_draft_id: d.id, p_version_id: d.version_id, p_content_hash: d.content_hash, p_path: path,
+        })
         if (error) throw error
       }
       setBusy('กำลังเผยแพร่…')
-      const { error } = await supabase.rpc('publish_pay_period', { p_period_id: period.id })
+      const { error } = await supabase.rpc('publish_pay_period', {
+        p_period_id: period.id, p_expected_versions: shown.map((d) => d.version_id),
+      })
       if (error) throw error
-      setMsg({ ok: true, text: 'เผยแพร่แล้ว พนักงานเห็นสลิปของตัวเองในเมนู “สลิปเงินเดือน”' })
+      setMsg({ ok: true, text: 'เผยแพร่แล้ว พนักงานเห็นสลิปฉบับล่าสุดของตัวเองในเมนู “สลิปเงินเดือน”' })
       await loadPeriods()
       await loadPeriod(period.id)
     } catch (e) {
-      setMsg({ ok: false, text: errorText(e) })
+      const changed = typeof e === 'object' && e !== null && 'code' in e && (e as { code: string }).code === '40001'
+      setMsg({ ok: false, text: `${changed ? 'ข้อมูลฉบับร่างเปลี่ยนระหว่างทำงาน (อาจนำเข้าจากอีกแท็บ) กรุณาตรวจตัวอย่างใหม่แล้วกดอีกครั้ง' : errorText(e)} · ฉบับที่เผยแพร่แล้วไม่ถูกเปลี่ยน` })
       await loadPeriod(period.id)
     }
     setBusy(null)
   }
 
-  const totals = slips.reduce((t, s) => ({ inc: t.inc + Number(s.total_income), ded: t.ded + Number(s.total_deduction), net: t.net + Number(s.net_pay) }), { inc: 0, ded: 0, net: 0 })
-  const needPdf = slips.filter((s) => !s.pdf_path).length
+  async function discard() {
+    if (!period || !drafts.length) return
+    if (!confirm(`ยกเลิกฉบับร่าง ${drafts.length} คน? ฉบับที่เผยแพร่แล้วยังอยู่เหมือนเดิม`)) return
+    const { error } = await supabase.rpc('discard_payslip_drafts', { p_period_id: period.id })
+    setMsg(error ? { ok: false, text: errorText(error) } : { ok: true, text: 'ยกเลิกฉบับร่างแล้ว' })
+    await loadPeriod(period.id)
+  }
+
+  const publishedBy: Record<string, Payslip> = Object.fromEntries(slips.map((s) => [s.employee_id, s]))
+  const lines: Line[] = (() => {
+    const ids = new Set([...slips.map((s) => s.employee_id), ...drafts.map((d) => d.employee_id)])
+    const draftBy = Object.fromEntries(drafts.map((d) => [d.employee_id, d]))
+    return [...ids].map((id) => ({ employee_id: id, published: publishedBy[id] ?? null, draft: draftBy[id] ?? null }))
+      .sort((a, b) => (byId[a.employee_id]?.employee_code ?? '').localeCompare(byId[b.employee_id]?.employee_code ?? ''))
+  })()
+  const current = (l: Line) => l.draft ?? l.published!
+  const totals = lines.reduce((t, l) => ({ inc: t.inc + Number(current(l).total_income), ded: t.ded + Number(current(l).total_deduction), net: t.net + Number(current(l).net_pay) }), { inc: 0, ded: 0, net: 0 })
+  const needPdf = drafts.filter((d) => !d.pdf_path).length
+  const isPub = period?.status === 'published'
 
   return (
     <main className="wide">
@@ -270,35 +314,47 @@ export function PayrollPage() {
           </section>
 
           <section className="card">
-            <h2>2. ตรวจสลิป ({slips.length} คน)</h2>
+            <h2>2. ตรวจสลิป ({lines.length} คน{drafts.length ? ` · ฉบับร่างรอเผยแพร่ ${drafts.length}` : ''})</h2>
+            <p className="muted small">ตัวเลขในตารางคือฉบับที่จะใช้หลังเผยแพร่ ถ้ามีฉบับร่าง พนักงานยังเห็น “ฉบับที่เผยแพร่อยู่” จนกว่าจะกดเผยแพร่</p>
             <table>
-              <thead><tr><th>รหัส</th><th>ชื่อ</th><th>รวมรายได้</th><th>รวมหัก</th><th>รับสุทธิ</th><th>ฉบับ</th><th>PDF</th><th></th></tr></thead>
+              <thead><tr><th>รหัส</th><th>ชื่อ</th><th>รวมรายได้</th><th>รวมหัก</th><th>รับสุทธิ</th><th>สถานะ</th><th>PDF</th><th></th></tr></thead>
               <tbody>
-                {slips.map((s) => {
-                  const p = byId[s.employee_id]
+                {lines.map((l) => {
+                  const p = byId[l.employee_id]
+                  const show = l.draft ? asSlip(l.draft, l.published, isPub) : l.published!
                   return (
-                    <tr key={s.id}>
+                    <tr key={l.employee_id}>
                       <td>{p?.employee_code}</td><td>{p?.full_name}</td>
-                      <td className="num">{baht(s.total_income)}</td><td className="num">{baht(s.total_deduction)}</td><td className="num"><b>{baht(s.net_pay)}</b></td>
-                      <td>{s.revision ? `แก้ไขครั้งที่ ${s.revision}` : 'ต้นฉบับ'}</td>
-                      <td>{s.pdf_path ? '✓' : <span className="warn">ยังไม่สร้าง</span>}</td>
-                      <td><button className="link" onClick={() => setPreview(slipPreviewUrl(company, period, p, s))}>ดูตัวอย่าง</button></td>
+                      <td className="num">{baht(show.total_income)}</td><td className="num">{baht(show.total_deduction)}</td><td className="num"><b>{baht(show.net_pay)}</b></td>
+                      <td>
+                        {l.draft
+                          ? <span className="warn">{l.published ? `ฉบับร่างแก้ไข (เผยแพร่อยู่: รับสุทธิ ${baht(l.published.net_pay)})` : 'ฉบับร่าง'}{l.draft.reason ? ` · ${l.draft.reason}` : ''}</span>
+                          : <span className="ok">{l.published!.revision ? `เผยแพร่แล้ว แก้ไขครั้งที่ ${l.published!.revision}` : 'เผยแพร่แล้ว'}</span>}
+                      </td>
+                      <td>{(l.draft ? l.draft.pdf_path : l.published?.pdf_path) ? '✓' : <span className="warn">ยังไม่สร้าง</span>}</td>
+                      <td>
+                        <button className="link" onClick={() => setPreview(slipPreviewUrl(company, period, p, show))}>ดูตัวอย่าง{l.draft ? 'ฉบับร่าง' : ''}</button>
+                        {l.draft && l.published && <> · <button className="link" onClick={() => setPreview(slipPreviewUrl(company, period, p, l.published!))}>ฉบับที่เผยแพร่อยู่</button></>}
+                      </td>
                     </tr>
                   )
                 })}
-                {slips.length > 0 && <tr><td colSpan={2}><b>รวม</b></td><td className="num"><b>{baht(totals.inc)}</b></td><td className="num"><b>{baht(totals.ded)}</b></td><td className="num"><b>{baht(totals.net)}</b></td><td colSpan={3}></td></tr>}
+                {lines.length > 0 && <tr><td colSpan={2}><b>รวม</b></td><td className="num"><b>{baht(totals.inc)}</b></td><td className="num"><b>{baht(totals.ded)}</b></td><td className="num"><b>{baht(totals.net)}</b></td><td colSpan={3}></td></tr>}
               </tbody>
             </table>
           </section>
 
           <section className="card">
             <h2>3. เผยแพร่</h2>
-            {period.status === 'published' && needPdf === 0
-              ? <p className="ok">เผยแพร่ครบแล้ว</p>
-              : <button className="primary" disabled={!slips.length || !!busy} onClick={publish}>
-                  {period.status === 'published' ? `สร้าง PDF ฉบับแก้ไข (${needPdf}) และเผยแพร่` : 'สร้าง PDF รายคนและเผยแพร่ทั้งงวด'}
-                </button>}
-            <p className="muted small">เผยแพร่แล้วแก้วันที่งวดไม่ได้ ถ้าต้องแก้ยอด ให้นำเข้าไฟล์ใหม่พร้อมเหตุผล ระบบเก็บฉบับเดิมไว้ในประวัติ</p>
+            {drafts.length === 0
+              ? <p className={isPub ? 'ok' : 'muted'}>{isPub ? 'เผยแพร่ครบแล้ว ไม่มีฉบับร่างค้าง' : 'ยังไม่มีข้อมูล นำเข้าไฟล์ก่อน'}</p>
+              : <div className="row">
+                  <button className="primary" disabled={!!busy} onClick={publish}>
+                    {isPub ? `สร้าง PDF ฉบับแก้ไข (${needPdf}) และเผยแพร่` : 'สร้าง PDF รายคนและเผยแพร่ทั้งงวด'}
+                  </button>
+                  <button className="secondary" disabled={!!busy} onClick={discard}>ยกเลิกฉบับร่าง</button>
+                </div>}
+            <p className="muted small">กดเผยแพร่แล้ว ระบบสลับข้อมูลและ PDF ของทุกคนในงวดเป็นฉบับใหม่พร้อมกัน ถ้าสร้าง PDF หรือเผยแพร่ไม่สำเร็จ พนักงานยังเห็นฉบับเดิม · ถ้าต้องแก้ยอด ให้นำเข้าไฟล์ใหม่พร้อมเหตุผล ระบบเก็บฉบับเดิม ผู้แก้ เหตุผล และเวลาไว้ในประวัติ</p>
           </section>
 
           <section className="card">

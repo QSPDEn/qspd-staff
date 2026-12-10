@@ -99,6 +99,7 @@ export function drawSlip(canvas: HTMLCanvasElement, company: string, period: Pay
   const foot = H - 110
   line(L, foot - 40, R, foot - 40, 1, '#ccc')
   text('เอกสารนี้ออกจากระบบ QSPD Staff ตามยอดที่ฝ่ายเงินเดือนอนุมัติ หากข้อมูลไม่ถูกต้องโปรดแจ้งฝ่ายบุคคล/เงินเดือน', L, foot, 20, 400, 'left', '#666')
+  text(`เวอร์ชันข้อมูล ${s.version_id.slice(0, 8)} · ${s.content_hash.slice(0, 12)}`, R, foot + 32, 20, 400, 'right', '#666')
   text(`ออกเอกสาร ${new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', dateStyle: 'medium', timeStyle: 'short' }).format(new Date())}`, L, foot + 32, 20, 400, 'left', '#666')
 }
 

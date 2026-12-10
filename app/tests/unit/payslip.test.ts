@@ -56,3 +56,15 @@ describe('jpegToPdf', () => {
     expect(text).toContain('/Width 10 /Height 20')
   })
 })
+
+describe('draft PDF path', () => {
+  it('matches the server rule and carries the version id', async () => {
+    const { draftPdfPath, DRAFT_PDF_RE } = await import('../../src/lib/payslip')
+    const d = { period_id: crypto.randomUUID(), employee_id: crypto.randomUUID(), version_id: crypto.randomUUID() }
+    const a = draftPdfPath(d)
+    const b = draftPdfPath(d)
+    expect(a).toMatch(DRAFT_PDF_RE)
+    expect(a).toContain(`/${d.version_id}-`)
+    expect(a).not.toBe(b) // never the same object twice: nothing gets overwritten
+  })
+})

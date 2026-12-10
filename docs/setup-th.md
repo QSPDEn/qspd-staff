@@ -9,6 +9,7 @@
    - `20261210000200_settings_late_selfie_retention.sql`
    - `20261210000300_selfie_purge_cron.sql` (เปิด pg_cron/pg_net และตั้งงานลบเซลฟีวันละครั้ง 02:00 น.)
    - `20261210000400_payslips.sql` (สลิปเงินเดือน, bucket ส่วนตัว `staff-payroll` ซึ่งไม่ถูกลบอัตโนมัติ)
+   - `20261210000500_payslip_drafts_versions.sql` (แก้ไขจากการรีวิว: ฉบับร่างแยกจากฉบับเผยแพร่, PDF ผูกเวอร์ชัน, ห้ามเขียนทับไฟล์, รายชื่อพนักงานสำหรับ Payroll) ต้องรัน **หลัง** 0400 เสมอ ถ้าเคยรัน 0400 ไปแล้ว ไม่ต้องรัน 0400 ซ้ำ รันเฉพาะ 0500 ข้อมูลเดิมถูกย้ายให้อัตโนมัติ
 3. เปิด schema `staff` ให้แอปเรียกใช้: **Project Settings → Data API → Exposed schemas** เพิ่ม `staff` แล้ว Save
 4. ปิดการสมัครเอง: **Authentication → Sign In / Providers → ปิด “Allow new users to sign up”** (พนักงานทุกคน HR เป็นคนสร้างบัญชีให้)
 5. คัดลอก 2 ค่าไว้ใช้ในข้อ 3: **Project Settings → API**: Project URL และ anon key (หรือ publishable key)

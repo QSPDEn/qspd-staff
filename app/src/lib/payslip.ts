@@ -152,7 +152,12 @@ export type Payslip = {
   total_deduction: number
   net_pay: number
   pdf_path: string | null
+  version_id: string
+  content_hash: string
 }
+
+/** A not-yet-published version (import or revision). Employees never see drafts. */
+export type PayslipDraft = Omit<Payslip, 'revision'> & { reason: string | null; updated_at: string }
 
 export type PayPeriod = {
   id: string
@@ -165,5 +170,19 @@ export type PayPeriod = {
   published_at: string | null
 }
 
-export const pdfPath = (s: Pick<Payslip, 'period_id' | 'employee_id' | 'revision'>) =>
-  `slips/${s.period_id}/${s.employee_id}/r${s.revision}.pdf`
+/**
+ * Storage path of the PDF made for ONE data version. The server only accepts
+ * slips/<period>/<employee>/<version_id>-<random>.pdf for the draft's current version_id,
+ * and the bucket never lets an existing object be overwritten.
+ */
+export function draftPdfPath(d: Pick<PayslipDraft, 'period_id' | 'employee_id' | 'version_id'>, random = randomToken()) {
+  return `slips/${d.period_id}/${d.employee_id}/${d.version_id}-${random}.pdf`
+}
+
+export function randomToken(): string {
+  const b = crypto.getRandomValues(new Uint8Array(12))
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+}
+
+/** Same server regex as staff.attach_draft_pdf / storage policy. */
+export const DRAFT_PDF_RE = /^slips\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}-[A-Za-z0-9_-]{6,64}\.pdf$/
