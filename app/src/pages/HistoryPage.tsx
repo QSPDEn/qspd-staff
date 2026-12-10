@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { SelfieThumb } from '../components/SelfieThumb'
-import type { AttendanceLog } from '../lib/attendance'
+import { lateText, livePaths, SELFIE_EXPIRED, type AttendanceLog } from '../lib/attendance'
 import { signedUrls } from '../lib/selfie'
 import { supabase } from '../lib/supabase'
 import { errorText, KIND_LABEL, rejectLabel } from '../lib/text'
@@ -25,7 +25,7 @@ export function HistoryPage() {
       if (error) return setError(errorText(error))
       const rows = (data ?? []) as AttendanceLog[]
       setLogs(rows)
-      setUrls(await signedUrls(rows.map((r) => r.selfie_path)).catch(() => ({})))
+      setUrls(await signedUrls(livePaths(rows)).catch(() => ({})))
     })()
   }, [employee])
 
@@ -41,10 +41,12 @@ export function HistoryPage() {
           <ul className="plain">
             {logs.filter((l) => l.work_date === d).map((l) => (
               <li key={l.id} className={'log ' + (l.status === 'accepted' && !l.voided_at ? '' : 'muted')}>
-                <SelfieThumb url={urls[l.selfie_path]} />
+                <SelfieThumb url={urls[l.selfie_path]} deleted={!!l.selfie_deleted_at} />
                 <span>
                   {timeText(l.recorded_at)} · {KIND_LABEL[l.kind]}
+                  {l.late_seconds !== null && <> · <span className={l.late_seconds > 0 ? 'warn' : 'ok'}>{lateText(l.late_seconds)}</span></>}
                   {l.distance_m !== null && <> · ห่าง {l.distance_m} ม.</>}
+                  {l.selfie_deleted_at && <><br /><span className="muted small">{SELFIE_EXPIRED}</span></>}
                   {l.status === 'rejected' && <><br />ไม่ผ่าน: {rejectLabel(l.reject_reason)}</>}
                   {l.voided_at && <><br />HR ยกเลิก: {l.void_reason}</>}
                 </span>

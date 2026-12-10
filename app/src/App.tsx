@@ -3,6 +3,7 @@ import { AuthProvider, canSeeTeam, isHr, useAuth } from './auth/AuthContext'
 import { configMissing } from './lib/supabase'
 import { AttendancePage } from './pages/admin/AttendancePage'
 import { EmployeesPage } from './pages/admin/EmployeesPage'
+import { SettingsPage } from './pages/admin/SettingsPage'
 import { SitesPage } from './pages/admin/SitesPage'
 import { ClockPage } from './pages/ClockPage'
 import { HistoryPage } from './pages/HistoryPage'
@@ -38,6 +39,7 @@ function Shell() {
         {canSeeTeam(employee) && <NavLink to="/admin/attendance">ทีม</NavLink>}
         {isHr(employee) && <NavLink to="/admin/employees">พนักงาน</NavLink>}
         {isHr(employee) && <NavLink to="/admin/sites">สถานที่</NavLink>}
+        {isHr(employee) && <NavLink to="/admin/settings">ตั้งค่า</NavLink>}
         <NavLink to="/me">ฉัน</NavLink>
       </nav>
       <Routes>
@@ -47,6 +49,7 @@ function Shell() {
         {canSeeTeam(employee) && <Route path="/admin/attendance" element={<AttendancePage />} />}
         {isHr(employee) && <Route path="/admin/employees" element={<EmployeesPage />} />}
         {isHr(employee) && <Route path="/admin/sites" element={<SitesPage />} />}
+        {isHr(employee) && <Route path="/admin/settings" element={<SettingsPage />} />}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>

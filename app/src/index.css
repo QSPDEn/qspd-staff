@@ -60,3 +60,5 @@ th { background: #eef2f6; position: sticky; top: 44px; }
 dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
 dl.kv dd { margin: 0; }
 code { background: #eef2f6; padding: 1px 4px; border-radius: 4px; }
+.warn { color: #b54708; }
+.thumb.expired { font-size: .6rem; line-height: 1.1; text-align: center; color: var(--muted); padding: 2px; background: #f2f4f7; }

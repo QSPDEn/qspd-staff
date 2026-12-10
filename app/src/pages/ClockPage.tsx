@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { SelfieCamera } from '../components/SelfieCamera'
-import { nextKind, type AttendanceLog } from '../lib/attendance'
+import { lateText, nextKind, type AttendanceLog } from '../lib/attendance'
 import { checkSites, getPosition, type Position, type Site, type SiteCheck } from '../lib/geo'
 import { uploadSelfie } from '../lib/selfie'
 import { supabase } from '../lib/supabase'
@@ -142,7 +142,8 @@ export function ClockPage() {
       {step.name === 'done' && (
         <section className="card center">
           {step.log.status === 'accepted' ? (
-            <p className="ok big-text">✓ บันทึก{KIND_LABEL[step.log.kind]}แล้ว เวลา {timeText(step.log.recorded_at)}</p>
+            <p className="ok big-text">✓ บันทึก{KIND_LABEL[step.log.kind]}แล้ว เวลา {timeText(step.log.recorded_at)}
+              {step.log.late_seconds !== null && <><br /><span className={step.log.late_seconds > 0 ? 'warn' : 'ok'}>{lateText(step.log.late_seconds)}</span></>}</p>
           ) : (
             <p className="error big-text">ไม่ผ่าน: {rejectLabel(step.log.reject_reason)}<br /><span className="small">ระบบเก็บความพยายามนี้ไว้ให้ HR ตรวจ</span></p>
           )}
@@ -157,6 +158,7 @@ export function ClockPage() {
           {today.map((l) => (
             <li key={l.id} className={l.status === 'accepted' && !l.voided_at ? '' : 'muted'}>
               {timeText(l.recorded_at)} · {KIND_LABEL[l.kind]}
+              {l.late_seconds !== null && <> · {lateText(l.late_seconds)}</>}
               {l.status === 'rejected' && <> · ไม่ผ่าน ({rejectLabel(l.reject_reason)})</>}
               {l.voided_at && <> · HR ยกเลิก: {l.void_reason}</>}
             </li>

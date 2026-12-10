@@ -200,4 +200,80 @@ describe.skipIf(!url || !serviceKey)('phase 1 attendance against local Supabase'
     const del = await service.from('audit_log').delete().gt('id', 0)
     expect(del.error).not.toBeNull()
   })
+
+  it('settings: everyone reads, only admin edits; timezone fixed to Asia/Bangkok', async () => {
+    const r = await people.empA.client.from('settings').select('*').single()
+    expect(r.data.timezone).toBe('Asia/Bangkok')
+    expect(r.data.work_start_time).toBe('08:30:00')
+    expect(r.data.selfie_retention_days).toBeNull()
+    const byHr = await people.hr.client.from('settings').update({ selfie_retention_days: 30 }).eq('id', r.data.id).select()
+    expect(byHr.data ?? []).toEqual([])
+    const tz = await people.admin.client.from('settings').update({ timezone: 'UTC' }).eq('id', r.data.id)
+    expect(tz.error).not.toBeNull()
+    const ok = await people.admin.client.from('settings').update({ work_start_time: '08:30:00' }).eq('id', r.data.id).select().single()
+    expect(ok.error).toBeNull()
+    expect(ok.data.updated_by).toBe(people.admin.employeeId)
+  })
+
+  it('marks lateness at clock-in against the start time in force, to the second', async () => {
+    const { data: st } = await service.from('settings').select('id').single()
+    await service.from('settings').update({ work_start_time: '23:59:59' }).eq('id', st!.id)
+    const onTime = await clock(people.empB, 'in')
+    expect(onTime.data.late_seconds).toBe(0)
+    expect(onTime.data.work_start_time).toBe('23:59:59')
+    await service.from('settings').update({ work_start_time: '00:00:00' }).eq('id', st!.id)
+    const late = await clock(people.supA, 'in')
+    expect(late.data.late_seconds).toBeGreaterThan(0)
+    const out = await clock(people.empB, 'out')
+    expect(out.data.late_seconds).toBeNull()
+    const far = await clock(people.admin, 'in', FAR)
+    expect(far.data.late_seconds).toBeNull()
+    await service.from('settings').update({ work_start_time: '08:30:00' }).eq('id', st!.id)
+  })
+
+  it('deletes only expired selfies, records the run, and marks the attendance rows', async () => {
+    const { path: oldPath } = await upload(people.empA2)
+    const ins = await service.from('attendance_logs').insert({
+      employee_id: people.empA2.employeeId, kind: 'in', status: 'accepted', work_date: '2026-01-05',
+      latitude: SITE.lat, longitude: SITE.lng, accuracy_m: 10, selfie_path: oldPath,
+    }).select().single()
+    expect(ins.error).toBeNull()
+
+    // Retention not set yet: nothing is due, recording a purge is refused.
+    expect((await people.hr.client.rpc('selfies_due')).data).toEqual([])
+    expect((await people.hr.client.rpc('record_selfie_purge', { p_paths: [] })).error).not.toBeNull()
+
+    const { data: st } = await service.from('settings').select('id').single()
+    expect((await people.admin.client.from('settings').update({ selfie_retention_days: 30 }).eq('id', st!.id)).error).toBeNull()
+
+    expect((await people.empA2.client.rpc('selfies_due')).error).not.toBeNull()
+    const due = await people.hr.client.rpc('selfies_due')
+    const duePaths = (due.data as { path: string }[]).map((d) => d.path)
+    expect(duePaths).toEqual([oldPath])
+
+    // A recent selfie cannot be removed even by HR.
+    const { data: recent } = await people.empA.client.from('attendance_logs').select('selfie_path').limit(1).single()
+    await people.hr.client.storage.from('staff-selfies').remove([recent!.selfie_path])
+    expect((await people.empA.client.storage.from('staff-selfies').download(recent!.selfie_path)).error).toBeNull()
+    // Employees cannot delete their own expired selfie either.
+    await people.empA2.client.storage.from('staff-selfies').remove([oldPath])
+    expect((await people.empA2.client.storage.from('staff-selfies').download(oldPath)).error).toBeNull()
+
+    const rm = await people.hr.client.storage.from('staff-selfies').remove(duePaths)
+    expect(rm.error).toBeNull()
+    const run = await people.hr.client.rpc('record_selfie_purge', { p_paths: [...duePaths, recent!.selfie_path] })
+    expect(run.error).toBeNull()
+    expect(run.data).toMatchObject({ due_count: 2, deleted_count: 1, not_deleted: 1, retention_days: 30 })
+
+    const row = await people.empA2.client.from('attendance_logs').select('*').eq('id', ins.data.id).single()
+    expect(row.data.selfie_deleted_at).not.toBeNull()
+    expect(row.data.selfie_purge_run).toBe(run.data.id)
+    const recentRow = await people.empA.client.from('attendance_logs').select('selfie_deleted_at').eq('selfie_path', recent!.selfie_path).single()
+    expect(recentRow.data!.selfie_deleted_at).toBeNull()
+
+    expect(((await people.hr.client.from('selfie_purge_runs').select('id')).data ?? []).length).toBe(1)
+    expect((await people.empA2.client.from('selfie_purge_runs').select('id')).data).toEqual([])
+    const tamper = await service.from('attendance_logs').update({ selfie_deleted_at: null }).eq('id', ins.data.id)
+    expect(tamper.error).not.toBeNull()
+  })
 })

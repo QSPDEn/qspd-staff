@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nextKind, summarize, type AttendanceLog } from '../../src/lib/attendance'
+import { lateText, nextKind, summarize, type AttendanceLog } from '../../src/lib/attendance'
 import { checkSites, distanceM, type Site } from '../../src/lib/geo'
 import { codeEmail, loginEmail } from '../../src/lib/loginEmail'
 import { addDays, bangkokDate } from '../../src/lib/time'
@@ -43,7 +43,7 @@ describe('time', () => {
 describe('attendance helpers', () => {
   const log = (kind: 'in' | 'out', t: string, extra: Partial<AttendanceLog> = {}): AttendanceLog => ({
     id: t, employee_id: 'e', kind, status: 'accepted', reject_reason: null, recorded_at: t, work_date: '2026-12-10',
-    latitude: 0, longitude: 0, accuracy_m: 5, site_id: null, distance_m: 0, selfie_path: t, voided_at: null, void_reason: null, ...extra,
+    latitude: 0, longitude: 0, accuracy_m: 5, site_id: null, distance_m: 0, selfie_path: t, voided_at: null, void_reason: null, work_start_time: null, late_seconds: null, selfie_deleted_at: null, ...extra,
   })
   it('suggests in, then out, ignoring rejected and voided rows', () => {
     expect(nextKind([])).toBe('in')
@@ -58,6 +58,15 @@ describe('attendance helpers', () => {
       log('in', '2026-12-10T02:00:00Z'),
       log('out', '2026-12-10T11:00:00Z', { status: 'rejected', reject_reason: 'outside_area' }),
     ])
-    expect(s).toEqual({ firstIn: '2026-12-10T01:00:00Z', lastOut: '2026-12-10T10:00:00Z', rejected: 1, voided: 0 })
+    expect(s).toEqual({ firstIn: '2026-12-10T01:00:00Z', firstInLateSeconds: null, lastOut: '2026-12-10T10:00:00Z', rejected: 1, voided: 0 })
+  })
+})
+
+describe('lateText', () => {
+  it('is on time at 0 seconds and late from 1 second', () => {
+    expect(lateText(0)).toBe('ตรงเวลา')
+    expect(lateText(1)).toBe('สาย 1 วินาที')
+    expect(lateText(3723)).toBe('สาย 1 ชม. 2 นาที 3 วินาที')
+    expect(lateText(null)).toBe('')
   })
 })

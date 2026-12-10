@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { isHr, useAuth, type Employee } from '../../auth/AuthContext'
 import { SelfieThumb } from '../../components/SelfieThumb'
-import { summarize, type AttendanceLog } from '../../lib/attendance'
+import { lateText, livePaths, SELFIE_EXPIRED, summarize, type AttendanceLog } from '../../lib/attendance'
 import { mapsLink, type Site } from '../../lib/geo'
 import { signedUrls } from '../../lib/selfie'
 import { supabase } from '../../lib/supabase'
@@ -33,7 +33,7 @@ export function AttendancePage() {
     setPeople((p.data ?? []) as Employee[])
     setLogs(rows)
     setSites(Object.fromEntries(((s.data ?? []) as Site[]).map((x) => [x.id, x])))
-    setUrls(await signedUrls(rows.map((r) => r.selfie_path)).catch(() => ({})))
+    setUrls(await signedUrls(livePaths(rows)).catch(() => ({})))
   }, [date])
 
   useEffect(() => { load() }, [load])
@@ -65,7 +65,7 @@ export function AttendancePage() {
 
       {view === 'summary' && (
         <table>
-          <thead><tr><th>รหัส</th><th>ชื่อ</th><th>แผนก</th><th>เข้าครั้งแรก</th><th>ออกครั้งสุดท้าย</th><th>ไม่ผ่าน</th></tr></thead>
+          <thead><tr><th>รหัส</th><th>ชื่อ</th><th>แผนก</th><th>สถานะ</th><th>เข้าครั้งแรก</th><th>ออกครั้งสุดท้าย</th><th>ไม่ผ่าน</th></tr></thead>
           <tbody>
             {visible.map((p) => {
               const s = summarize(logs.filter((l) => l.employee_id === p.id))
@@ -74,7 +74,11 @@ export function AttendancePage() {
                   <td>{p.employee_code}</td>
                   <td>{p.full_name}</td>
                   <td>{p.department ?? '-'}</td>
-                  <td>{s.firstIn ? timeText(s.firstIn) : <span className="muted">ยังไม่ลงเวลา</span>}</td>
+                  <td>
+                    {!s.firstIn ? <span className="muted">ยังไม่ลงเวลา</span>
+                      : <span className={s.firstInLateSeconds ? 'warn' : 'ok'}>{lateText(s.firstInLateSeconds) || 'ลงเวลาแล้ว'}</span>}
+                  </td>
+                  <td>{s.firstIn ? timeText(s.firstIn) : '-'}</td>
                   <td>{s.lastOut ? timeText(s.lastOut) : '-'}</td>
                   <td>{s.rejected || ''}</td>
                 </tr>
@@ -83,7 +87,7 @@ export function AttendancePage() {
           </tbody>
         </table>
       )}
-      <p className="muted small">“ยังไม่ลงเวลา” ไม่ได้แปลว่าขาดงาน ต้องตรวจวันลา วันหยุด และข้อมูลจากเครื่องสแกนนิ้วก่อน</p>
+      <p className="muted small">“ยังไม่ลงเวลา” ไม่ใช่ “ขาดงาน” ระบบจะไม่สรุปว่าขาดงานจนกว่าจะตรวจวันทำงาน ใบลาที่อนุมัติ วันหยุด และรายการแก้ไขเวลาแล้ว · การสายเป็นข้อมูลเท่านั้น ไม่มีการหักเงินอัตโนมัติ</p>
 
       {view === 'logs' && (
         <table>
@@ -91,10 +95,10 @@ export function AttendancePage() {
           <tbody>
             {logs.map((l) => (
               <tr key={l.id} className={l.voided_at ? 'muted' : ''}>
-                <td><SelfieThumb url={urls[l.selfie_path]} /></td>
+                <td><SelfieThumb url={urls[l.selfie_path]} deleted={!!l.selfie_deleted_at} /></td>
                 <td>{timeText(l.recorded_at)}</td>
                 <td>{byId[l.employee_id]?.full_name ?? '?'}</td>
-                <td>{KIND_LABEL[l.kind]}</td>
+                <td>{KIND_LABEL[l.kind]}{l.late_seconds !== null && <div className={l.late_seconds > 0 ? 'warn' : 'ok'}>{lateText(l.late_seconds)}</div>}{l.selfie_deleted_at && <div className="muted small">{SELFIE_EXPIRED}</div>}</td>
                 <td>
                   {l.status === 'accepted' ? <span className="ok">ผ่าน</span> : <span className="error">ไม่ผ่าน: {rejectLabel(l.reject_reason)}</span>}
                   {l.voided_at && <div>ยกเลิกแล้ว: {l.void_reason}</div>}
