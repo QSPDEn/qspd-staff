@@ -1,13 +1,15 @@
 import { BrowserRouter, Navigate, NavLink, Route, Routes } from 'react-router-dom'
-import { AuthProvider, canSeeTeam, isHr, useAuth } from './auth/AuthContext'
+import { AuthProvider, canSeeTeam, isHr, isPayroll, useAuth } from './auth/AuthContext'
 import { configMissing } from './lib/supabase'
 import { AttendancePage } from './pages/admin/AttendancePage'
 import { EmployeesPage } from './pages/admin/EmployeesPage'
+import { PayrollPage } from './pages/admin/PayrollPage'
 import { SettingsPage } from './pages/admin/SettingsPage'
 import { SitesPage } from './pages/admin/SitesPage'
 import { ClockPage } from './pages/ClockPage'
 import { HistoryPage } from './pages/HistoryPage'
 import { LoginPage } from './pages/LoginPage'
+import { PayslipsPage } from './pages/PayslipsPage'
 import { ProfilePage } from './pages/ProfilePage'
 
 function Shell() {
@@ -36,9 +38,11 @@ function Shell() {
       <nav className="nav">
         <NavLink to="/" end>ลงเวลา</NavLink>
         <NavLink to="/history">ประวัติ</NavLink>
+        <NavLink to="/payslips">สลิปเงินเดือน</NavLink>
         {canSeeTeam(employee) && <NavLink to="/admin/attendance">ทีม</NavLink>}
         {isHr(employee) && <NavLink to="/admin/employees">พนักงาน</NavLink>}
         {isHr(employee) && <NavLink to="/admin/sites">สถานที่</NavLink>}
+        {isPayroll(employee) && <NavLink to="/admin/payroll">เงินเดือน</NavLink>}
         {isHr(employee) && <NavLink to="/admin/settings">ตั้งค่า</NavLink>}
         <NavLink to="/me">ฉัน</NavLink>
       </nav>
@@ -46,6 +50,8 @@ function Shell() {
         <Route path="/" element={<ClockPage />} />
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/me" element={<ProfilePage />} />
+        <Route path="/payslips" element={<PayslipsPage />} />
+        {isPayroll(employee) && <Route path="/admin/payroll" element={<PayrollPage />} />}
         {canSeeTeam(employee) && <Route path="/admin/attendance" element={<AttendancePage />} />}
         {isHr(employee) && <Route path="/admin/employees" element={<EmployeesPage />} />}
         {isHr(employee) && <Route path="/admin/sites" element={<SitesPage />} />}

@@ -16,6 +16,7 @@ export type Employee = {
   active: boolean
   hired_on: string | null
   left_on: string | null
+  can_payroll: boolean
 }
 
 type AuthState = {
@@ -93,3 +94,4 @@ export function useAuth(): AuthState {
 
 export const isHr = (e: Employee | null) => e?.role === 'hr' || e?.role === 'admin'
 export const canSeeTeam = (e: Employee | null) => isHr(e) || e?.role === 'supervisor'
+export const isPayroll = (e: Employee | null) => e?.role === 'admin' || !!e?.can_payroll

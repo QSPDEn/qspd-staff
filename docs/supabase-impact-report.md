@@ -15,6 +15,7 @@
 | policy `qspd_staff_selfie_insert`, `qspd_staff_selfie_read` | `storage.objects` | ใช้ได้เฉพาะ bucket `staff-selfies` ไม่ให้สิทธิ์ bucket อื่น |
 | policy `qspd_staff_selfie_delete_expired` (migration 2) | `storage.objects` | HR/ผู้ดูแลระบบลบได้เฉพาะเซลฟีใน `staff-selfies` ที่เกินจำนวนวันเก็บ |
 | extension `pg_cron`, `pg_net`, งาน cron `qspd-staff-purge-selfies`, Edge Function `purge-selfies`, Vault secrets `qspd_staff_*` (migration 3) | โปรเจกต์ใหม่ | ลบเซลฟีเกิน 20 วันวันละครั้งผ่าน Storage API |
+| bucket `staff-payroll` + policy `qspd_staff_payroll_*` (migration 4) | storage | private, ไฟล์นำเข้าและ PDF สลิป, ไม่มี policy ลบ และไม่อยู่ในงานลบเซลฟี |
 | Foreign key `staff.employees.user_id → auth.users.id` | อ้างอิงเท่านั้น | ไม่เพิ่ม trigger หรือคอลัมน์ใน `auth.users` |
 
 สิ่งที่ **ไม่ทำ**: ไม่แก้ `public` schema, ไม่แก้ `auth.users`, ไม่เพิ่ม trigger ใน `auth`/`storage`, ไม่เปิดสิทธิ์ให้ `anon`

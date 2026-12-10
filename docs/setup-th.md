@@ -8,6 +8,7 @@
    - `20261210000100_staff_attendance.sql`
    - `20261210000200_settings_late_selfie_retention.sql`
    - `20261210000300_selfie_purge_cron.sql` (เปิด pg_cron/pg_net และตั้งงานลบเซลฟีวันละครั้ง 02:00 น.)
+   - `20261210000400_payslips.sql` (สลิปเงินเดือน, bucket ส่วนตัว `staff-payroll` ซึ่งไม่ถูกลบอัตโนมัติ)
 3. เปิด schema `staff` ให้แอปเรียกใช้: **Project Settings → Data API → Exposed schemas** เพิ่ม `staff` แล้ว Save
 4. ปิดการสมัครเอง: **Authentication → Sign In / Providers → ปิด “Allow new users to sign up”** (พนักงานทุกคน HR เป็นคนสร้างบัญชีให้)
 5. คัดลอก 2 ค่าไว้ใช้ในข้อ 3: **Project Settings → API**: Project URL และ anon key (หรือ publishable key)
@@ -49,6 +50,7 @@
 4. กลับไป Supabase → **Authentication → URL Configuration → Site URL** ใส่ลิงก์ Render นั้น
 
 ## 4. เริ่มใช้งาน
+- สลิปเงินเดือน: ดูวิธีใช้ที่ [payslips-th.md](payslips-th.md) ผู้ดูแลระบบเห็นเมนู **เงินเดือน** อัตโนมัติ คนอื่นต้องได้รับสิทธิ์ Payroll จากผู้ดูแลระบบในหน้าพนักงาน
 0. เมนู **ตั้งค่า**: ตรวจเวลาเข้างาน (ค่าเริ่มต้น 08:30:00: ลงเวลา 08:30:00 ตรงเวลา, ตั้งแต่ 08:30:01 สาย) จำนวนวันเก็บเซลฟีตั้งไว้ 20 วัน (แก้ได้) เขตเวลาใช้ Asia/Bangkok เสมอ
 1. ล็อกอินด้วยบัญชีผู้ดูแลระบบ → เมนู **สถานที่** → เพิ่มสถานที่ ไปยืนที่บริษัทแล้วกด “ใช้ตำแหน่งปัจจุบันของฉัน” (หรือคัดลอกพิกัดจาก Google Maps) รัศมีเริ่มต้น 150 ม.
 2. เมนู **พนักงาน** → เพิ่มพนักงาน (ถ้าไม่มีอีเมล ระบบใช้ `รหัสพนักงาน@staff.qspd.local`)

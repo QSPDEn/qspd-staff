@@ -17,8 +17,9 @@ type Form = {
   hired_on: string
   left_on: string
   active: boolean
+  can_payroll: boolean
 }
-const empty: Form = { employee_code: '', full_name: '', nickname: '', email: '', department: '', role: 'employee', work_site_id: '', hired_on: '', left_on: '', active: true }
+const empty: Form = { employee_code: '', full_name: '', nickname: '', email: '', department: '', role: 'employee', work_site_id: '', hired_on: '', left_on: '', active: true, can_payroll: false }
 
 export function EmployeesPage() {
   const { employee: me } = useAuth()
@@ -60,6 +61,7 @@ export function EmployeesPage() {
       hired_on: form.hired_on || null,
       left_on: form.left_on || null,
       active: form.active,
+      ...(isAdmin ? { can_payroll: form.can_payroll } : {}),
     }
     const res = form.id
       ? await supabase.from('employees').update(row).eq('id', form.id)
@@ -118,6 +120,7 @@ export function EmployeesPage() {
             <label>วันพ้นสภาพ<input type="date" value={form.left_on} onChange={(e) => setForm({ ...form, left_on: e.target.value })} /></label>
           </div>
           <label className="check"><input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} /> ยังทำงานอยู่ (ปิดแล้วจะล็อกอินใช้งานไม่ได้)</label>
+          {isAdmin && <label className="check"><input type="checkbox" checked={form.can_payroll} onChange={(e) => setForm({ ...form, can_payroll: e.target.checked })} /> สิทธิ์ Payroll (เห็นและนำเข้าเงินเดือนของทุกคน)</label>}
           <div className="row">
             <button type="button" className="secondary" onClick={() => setForm(null)}>ยกเลิก</button>
             <button className="primary">บันทึก</button>
@@ -132,14 +135,14 @@ export function EmployeesPage() {
               <td>{r.employee_code}</td>
               <td>{r.full_name}{r.nickname ? ` (${r.nickname})` : ''}</td>
               <td>{r.department ?? '-'}</td>
-              <td>{ROLE_LABEL[r.role]}</td>
+              <td>{ROLE_LABEL[r.role]}{r.can_payroll && <><br /><span className="small warn">Payroll</span></>}</td>
               <td>{r.email}<br /><span className="small">{r.user_id ? '✓ ผูกบัญชีแล้ว' : 'ยังไม่เคยล็อกอิน'}</span></td>
               <td>{r.active ? 'ทำงานอยู่' : 'พ้นสภาพ'}</td>
               <td>
                 {editable(r) && (
                   <button className="link" onClick={() => setForm({
                     id: r.id, employee_code: r.employee_code, full_name: r.full_name, nickname: r.nickname ?? '', email: r.email ?? '',
-                    department: r.department ?? '', role: r.role, work_site_id: r.work_site_id ?? '', hired_on: r.hired_on ?? '', left_on: r.left_on ?? '', active: r.active,
+                    department: r.department ?? '', role: r.role, work_site_id: r.work_site_id ?? '', hired_on: r.hired_on ?? '', left_on: r.left_on ?? '', active: r.active, can_payroll: r.can_payroll,
                   })}>แก้ไข</button>
                 )}
               </td>
