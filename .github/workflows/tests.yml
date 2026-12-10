@@ -60,7 +60,7 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 3.5.0
       - run: supabase start -x vector,logflare,edge-runtime,imgproxy,supavisor,postgres-meta,studio,realtime,mailpit
       - run: npm ci
         working-directory: app
