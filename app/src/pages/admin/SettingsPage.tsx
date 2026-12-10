@@ -5,7 +5,7 @@ import { errorText } from '../../lib/text'
 import { dateText, timeText } from '../../lib/time'
 
 type Settings = { id: string; timezone: string; work_start_time: string; selfie_retention_days: number | null; updated_at: string }
-type PurgeRun = { id: string; run_at: string; retention_days: number; cutoff_date: string; due_count: number; deleted_count: number; not_deleted: number; orphan_deleted: number }
+type PurgeRun = { id: string; run_at: string; trigger: 'manual' | 'cron'; error: string | null; retention_days: number | null; cutoff_date: string | null; due_count: number; deleted_count: number; not_deleted: number; orphan_deleted: number }
 
 export function SettingsPage() {
   const { employee } = useAuth()
@@ -103,24 +103,27 @@ export function SettingsPage() {
         ) : (
           <>
             <p>รูปที่ลงเวลาก่อน {settings.selfie_retention_days} วันที่แล้ว ถึงกำหนดลบ: <b>{due === null ? '?' : due >= 1000 ? '1,000+' : due}</b> รูป</p>
-            <p className="muted small">ประวัติลงเวลายังอยู่ครบ หน้าประวัติจะแสดง “รูปหมดอายุการจัดเก็บ” แทนรูป และทุกครั้งที่ลบถูกบันทึกไว้ด้านล่าง</p>
+            <p className="muted small">ระบบลบให้อัตโนมัติทุกวันเวลา 02:00 น. ปุ่มนี้ใช้เมื่อต้องการลบทันที · ประวัติลงเวลายังอยู่ครบ หน้าประวัติจะแสดง “รูปหมดอายุการจัดเก็บ” แทนรูป และทุกครั้งที่ลบถูกบันทึกไว้ด้านล่าง</p>
             <button className="danger" onClick={purge} disabled={purging || !due}>{purging ? 'กำลังลบ…' : 'ลบเซลฟีที่หมดอายุ'}</button>
           </>
         )}
+        <AutoStatus runs={runs} />
         <h2 style={{ marginTop: 16 }}>บันทึกการลบ</h2>
         {runs.length === 0 ? <p className="muted">ยังไม่เคยลบ</p> : (
           <table>
-            <thead><tr><th>เวลา</th><th>เก็บ (วัน)</th><th>ลบรูปก่อนวันที่</th><th>ถึงกำหนด</th><th>ลบแล้ว</th><th>รูปที่ไม่ได้ใช้ลงเวลา</th><th>ลบไม่สำเร็จ</th></tr></thead>
+            <thead><tr><th>เวลา</th><th>วิธี</th><th>เก็บ (วัน)</th><th>ลบรูปก่อนวันที่</th><th>ถึงกำหนด</th><th>ลบแล้ว</th><th>รูปที่ไม่ได้ใช้ลงเวลา</th><th>ลบไม่สำเร็จ</th><th>หมายเหตุ</th></tr></thead>
             <tbody>
               {runs.map((r) => (
                 <tr key={r.id}>
                   <td>{dateText(r.run_at.slice(0, 10))} {timeText(r.run_at)}</td>
-                  <td>{r.retention_days}</td>
-                  <td>{dateText(r.cutoff_date)}</td>
+                  <td>{r.trigger === 'cron' ? 'อัตโนมัติ' : 'กดเอง'}</td>
+                  <td>{r.retention_days ?? '-'}</td>
+                  <td>{r.cutoff_date ? dateText(r.cutoff_date) : '-'}</td>
                   <td>{r.due_count}</td>
                   <td>{r.deleted_count}</td>
                   <td>{r.orphan_deleted}</td>
                   <td className={r.not_deleted ? 'error' : ''}>{r.not_deleted}</td>
+                  <td className={r.error ? 'error small' : 'small'}>{r.error ?? ''}</td>
                 </tr>
               ))}
             </tbody>
@@ -128,5 +131,18 @@ export function SettingsPage() {
         )}
       </section>
     </main>
+  )
+}
+
+function AutoStatus({ runs }: { runs: PurgeRun[] }) {
+  const last = runs.find((r) => r.trigger === 'cron')
+  const stale = !last || Date.now() - new Date(last.run_at).getTime() > 2 * 24 * 3600 * 1000
+  return (
+    <p className={stale || last?.error ? 'error small' : 'ok small'}>
+      {last
+        ? <>ลบอัตโนมัติครั้งล่าสุด {dateText(last.run_at.slice(0, 10))} {timeText(last.run_at)}{last.error ? ` · ผิดพลาด: ${last.error}` : ' · สำเร็จ'}</>
+        : 'ยังไม่มีการลบอัตโนมัติ'}
+      {stale && ' · ระบบลบอัตโนมัติไม่ได้ทำงานเกิน 2 วัน ตรวจการตั้งค่า Cron/Edge Function ตามคู่มือ'}
+    </p>
   )
 }

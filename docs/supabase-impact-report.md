@@ -11,9 +11,10 @@
 | สิ่งที่สร้าง | อยู่ที่ | หมายเหตุ |
 |---|---|---|
 | schema `staff` | ใหม่ทั้งหมด | ตาราง `employees`, `work_sites`, `attendance_logs`, `audit_log` และฟังก์ชันทั้งหมด |
-| bucket `staff-selfies` | storage | private, ไฟล์ไม่เกิน 1 MB, รับเฉพาะ JPEG/WebP |
+| bucket `staff-selfies` | storage | private, ไฟล์ไม่เกิน 120 KB (migration 3), รับเฉพาะ JPEG/WebP |
 | policy `qspd_staff_selfie_insert`, `qspd_staff_selfie_read` | `storage.objects` | ใช้ได้เฉพาะ bucket `staff-selfies` ไม่ให้สิทธิ์ bucket อื่น |
 | policy `qspd_staff_selfie_delete_expired` (migration 2) | `storage.objects` | HR/ผู้ดูแลระบบลบได้เฉพาะเซลฟีใน `staff-selfies` ที่เกินจำนวนวันเก็บ |
+| extension `pg_cron`, `pg_net`, งาน cron `qspd-staff-purge-selfies`, Edge Function `purge-selfies`, Vault secrets `qspd_staff_*` (migration 3) | โปรเจกต์ใหม่ | ลบเซลฟีเกิน 20 วันวันละครั้งผ่าน Storage API |
 | Foreign key `staff.employees.user_id → auth.users.id` | อ้างอิงเท่านั้น | ไม่เพิ่ม trigger หรือคอลัมน์ใน `auth.users` |
 
 สิ่งที่ **ไม่ทำ**: ไม่แก้ `public` schema, ไม่แก้ `auth.users`, ไม่เพิ่ม trigger ใน `auth`/`storage`, ไม่เปิดสิทธิ์ให้ `anon`
@@ -32,4 +33,4 @@
 ## ข้อจำกัดที่ควรรู้
 - พิกัดจากโทรศัพท์ปลอมได้ด้วยแอปปลอม GPS ระบบลดความเสี่ยงด้วยเซลฟี + เวลาเซิร์ฟเวอร์ + เก็บความพยายามที่ไม่ผ่านไว้ให้ HR ดู แต่ป้องกันไม่ได้ 100%
 - ไม่มีการจดจำใบหน้า (face recognition) เซลฟีเป็นหลักฐานให้คนตรวจเท่านั้น
-- เซลฟีและพิกัดเป็นข้อมูลส่วนบุคคลตาม PDPA ควรแจ้งพนักงาน (ประกาศความเป็นส่วนตัว) ว่าเก็บเพื่อยืนยันการมาทำงาน ใครเห็นได้ และเก็บนานเท่าไร จำนวนวันเก็บเซลฟีตั้งได้ในเมนูตั้งค่า (ค่าเริ่มต้นว่าง = ไม่ลบ) การลบทุกครั้งถูกบันทึกใน `staff.selfie_purge_runs` และรายการลงเวลาถูกทำเครื่องหมายว่ารูปหมดอายุ โดยไม่ลบประวัติ
+- เซลฟีและพิกัดเป็นข้อมูลส่วนบุคคลตาม PDPA ควรแจ้งพนักงาน (ประกาศความเป็นส่วนตัว) ว่าเก็บเพื่อยืนยันการมาทำงาน ใครเห็นได้ และเก็บนานเท่าไร เก็บเซลฟี 20 วัน (คุณกำหนด 10 ธ.ค. 2026, แก้ได้ในเมนูตั้งค่า) ระบบลบอัตโนมัติวันละครั้ง การลบทุกครั้งถูกบันทึกใน `staff.selfie_purge_runs` และรายการลงเวลาถูกทำเครื่องหมายว่ารูปหมดอายุ โดยไม่ลบประวัติ

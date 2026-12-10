@@ -460,9 +460,17 @@
     // The Deno major version to use.
     "deno_version": 2,
 
-    // "secrets": {
-    //   "secret_key": "env(SECRET_VALUE)"
-    // },
+    // Local development only. The real project gets its own random value with `supabase secrets set`.
+    "secrets": {
+      "PURGE_CRON_SECRET": "local-dev-only-cron-secret-not-for-production"
+    },
+  },
+
+  // The selfie purge function is called by Supabase Cron with a shared secret header, not a user JWT.
+  "functions": {
+    "purge-selfies": {
+      "verify_jwt": false
+    }
   },
 
   "analytics": {

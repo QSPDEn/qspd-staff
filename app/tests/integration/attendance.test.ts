@@ -205,7 +205,7 @@ describe.skipIf(!url || !serviceKey)('phase 1 attendance against local Supabase'
     const r = await people.empA.client.from('settings').select('*').single()
     expect(r.data.timezone).toBe('Asia/Bangkok')
     expect(r.data.work_start_time).toBe('08:30:00')
-    expect(r.data.selfie_retention_days).toBeNull()
+    expect(r.data.selfie_retention_days).toBe(20)
     const byHr = await people.hr.client.from('settings').update({ selfie_retention_days: 30 }).eq('id', r.data.id).select()
     expect(byHr.data ?? []).toEqual([])
     const tz = await people.admin.client.from('settings').update({ timezone: 'UTC' }).eq('id', r.data.id)
@@ -239,11 +239,13 @@ describe.skipIf(!url || !serviceKey)('phase 1 attendance against local Supabase'
     }).select().single()
     expect(ins.error).toBeNull()
 
-    // Retention not set yet: nothing is due, recording a purge is refused.
-    expect((await people.hr.client.rpc('selfies_due')).data).toEqual([])
-    expect((await people.hr.client.rpc('record_selfie_purge', { p_paths: [] })).error).not.toBeNull()
-
+    // Retention unset: nothing is due, and a purge attempt is recorded as a failed run.
     const { data: st } = await service.from('settings').select('id').single()
+    expect((await people.admin.client.from('settings').update({ selfie_retention_days: null }).eq('id', st!.id)).error).toBeNull()
+    expect((await people.hr.client.rpc('selfies_due')).data).toEqual([])
+    const unset = await people.hr.client.rpc('record_selfie_purge', { p_paths: [] })
+    expect(unset.data.error).toMatch(/not set/)
+
     expect((await people.admin.client.from('settings').update({ selfie_retention_days: 30 }).eq('id', st!.id)).error).toBeNull()
 
     expect((await people.empA2.client.rpc('selfies_due')).error).not.toBeNull()
@@ -263,7 +265,8 @@ describe.skipIf(!url || !serviceKey)('phase 1 attendance against local Supabase'
     expect(rm.error).toBeNull()
     const run = await people.hr.client.rpc('record_selfie_purge', { p_paths: [...duePaths, recent!.selfie_path] })
     expect(run.error).toBeNull()
-    expect(run.data).toMatchObject({ due_count: 2, deleted_count: 1, not_deleted: 1, retention_days: 30 })
+    expect(run.data).toMatchObject({ due_count: 2, deleted_count: 1, not_deleted: 1, retention_days: 30, trigger: 'manual' })
+    expect(run.data.error).toMatch(/not deleted/)
 
     const row = await people.empA2.client.from('attendance_logs').select('*').eq('id', ins.data.id).single()
     expect(row.data.selfie_deleted_at).not.toBeNull()
@@ -271,9 +274,52 @@ describe.skipIf(!url || !serviceKey)('phase 1 attendance against local Supabase'
     const recentRow = await people.empA.client.from('attendance_logs').select('selfie_deleted_at').eq('selfie_path', recent!.selfie_path).single()
     expect(recentRow.data!.selfie_deleted_at).toBeNull()
 
-    expect(((await people.hr.client.from('selfie_purge_runs').select('id')).data ?? []).length).toBe(1)
+    expect(((await people.hr.client.from('selfie_purge_runs').select('id')).data ?? []).length).toBe(2)
     expect((await people.empA2.client.from('selfie_purge_runs').select('id')).data).toEqual([])
     const tamper = await service.from('attendance_logs').update({ selfie_deleted_at: null }).eq('id', ins.data.id)
     expect(tamper.error).not.toBeNull()
+  })
+
+  it('rejects selfies over 120 KB at the storage level', async () => {
+    const big = new Uint8Array(130 * 1024)
+    big.set(JPEG.subarray(0, 4))
+    const path = `${people.empA.userId}/2026-12-10/${run}-big.jpg`
+    const { error } = await people.empA.client.storage.from('staff-selfies').upload(path, big, { contentType: 'image/jpeg' })
+    expect(error).not.toBeNull()
+  })
+
+  it('the daily Edge Function deletes expired files through the Storage API and records the run', async () => {
+    const fn = `${url}/functions/v1/purge-selfies`
+    const secret = process.env.PURGE_CRON_SECRET ?? 'local-dev-only-cron-secret-not-for-production'
+    expect((await fetch(fn, { method: 'POST', headers: { 'x-purge-secret': 'nope' } })).status).toBe(401)
+    expect((await fetch(fn, { method: 'POST' })).status).toBe(401)
+
+    const { data: st } = await service.from('settings').select('id').single()
+    await service.from('settings').update({ selfie_retention_days: 20 }).eq('id', st!.id)
+    const { path } = await upload(people.empB)
+    const ins = await service.from('attendance_logs').insert({
+      employee_id: people.empB.employeeId, kind: 'in', status: 'accepted', work_date: '2026-11-01',
+      recorded_at: '2026-11-01T01:00:00Z', latitude: SITE.lat, longitude: SITE.lng, accuracy_m: 10, selfie_path: path,
+    }).select().single()
+    expect(ins.error).toBeNull()
+    const { data: fresh } = await people.empB.client.from('attendance_logs').select('selfie_path').eq('status', 'accepted').gte('work_date', '2026-12-01').limit(1).single()
+
+    const res = await fetch(fn, { method: 'POST', headers: { 'x-purge-secret': secret } })
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.runs[0]).toMatchObject({ trigger: 'cron', deleted_count: 1, not_deleted: 0, run_by: null })
+
+    // The real file is gone, the attendance row stays and is marked.
+    expect((await people.hr.client.storage.from('staff-selfies').download(path)).error).not.toBeNull()
+    const row = await people.empB.client.from('attendance_logs').select('*').eq('id', ins.data.id).single()
+    expect(row.data.selfie_deleted_at).not.toBeNull()
+    // Recent selfies are untouched.
+    expect((await people.empB.client.storage.from('staff-selfies').download(fresh!.selfie_path)).error).toBeNull()
+
+    // A day with nothing due still leaves a record.
+    const again = await (await fetch(fn, { method: 'POST', headers: { 'x-purge-secret': secret } })).json()
+    expect(again.runs).toHaveLength(1)
+    expect(again.runs[0]).toMatchObject({ trigger: 'cron', due_count: 0 })
   })
 })
