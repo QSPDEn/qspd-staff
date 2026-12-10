@@ -1,22 +1,47 @@
-# Render blueprint: free web service; the database is the user's Supabase Postgres.
-# Set DATABASE_URL to Supabase's *Session pooler* connection string (IPv4, port 5432) with ?sslmode=require.
-# Uploaded files are stored in the database, so no disk is needed.
+# Render Blueprint: QSPD Staff PWA as a free Static Site (no server, never sleeps).
+# Login, database and selfie files are on the separate QSPD Staff Supabase project.
+# The values asked for at creation are PUBLIC settings (they ship to every phone):
+#   VITE_SUPABASE_URL       Supabase -> Project Settings -> API -> Project URL
+#   VITE_SUPABASE_ANON_KEY  the anon / publishable key. NEVER the service_role / secret key.
+# (The older Django web service is no longer deployed by this blueprint; its code stays in the repo for now.)
 services:
   - type: web
     name: qspd-staff
-    runtime: docker
-    plan: free
-    region: singapore
+    runtime: static
+    rootDir: app
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    pullRequestPreviewsEnabled: false
     envVars:
-      # Asked for once when the blueprint is created.
-      - key: DATABASE_URL
+      - key: VITE_SUPABASE_URL
         sync: false
-      - key: QSPD_SECRET_KEY
-        generateValue: true
-      - key: QSPD_BEHIND_PROXY
-        value: "1"
-      # Used only to create the first login while the database has no users.
-      - key: QSPD_ADMIN_USERNAME
+      - key: VITE_SUPABASE_ANON_KEY
         sync: false
-      - key: QSPD_ADMIN_PASSWORD
-        sync: false
+      - key: VITE_LOGIN_EMAIL_DOMAIN
+        value: staff.qspd.local
+      - key: NODE_VERSION
+        value: "22"
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(self), geolocation=(self), microphone=()
+      # Let phones pick up new versions quickly.
+      - path: /index.html
+        name: Cache-Control
+        value: no-cache
+      - path: /sw.js
+        name: Cache-Control
+        value: no-cache
