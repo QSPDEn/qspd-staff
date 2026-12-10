@@ -31,3 +31,41 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python manage.py makemigrations --check --dry-run
       - run: python -m pytest -q
+
+  pwa:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  supabase-rls:
+    # Applies supabase/migrations to a throwaway local Supabase and tests RLS, storage and RPCs for real.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - run: supabase start -x vector,logflare,imgproxy,supavisor,postgres-meta,studio,realtime,mailpit
+      - run: npm ci
+        working-directory: app
+      - name: Integration tests
+        working-directory: app
+        run: |
+          eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
+          SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_KEY="$SERVICE_ROLE_KEY" npm run test:integration
