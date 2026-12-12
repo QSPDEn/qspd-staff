@@ -275,33 +275,41 @@ create trigger audit after insert or update or delete on staff.fund_settings for
 -- 5. Period workflow: work period, pay date and SSO month are separate
 -- ---------------------------------------------------------------------------
 alter table staff.pay_periods
-  add column sso_month           date check (sso_month is null or sso_month = date_trunc('month', sso_month)::date),
-  add column sso_month_confirmed boolean not null default false,
+  -- Company reporting month (26 prev-10 + 11-25 cycle). NOT the statutory SSO filing month.
+  add column company_report_month           date check (company_report_month is null or company_report_month = date_trunc('month', company_report_month)::date),
+  add column company_report_month_confirmed boolean not null default false,
+  -- Statutory SSO month (month of the contribution filing). Set only when the accountant confirms it, never copied automatically.
+  add column statutory_sso_month   date check (statutory_sso_month is null or statutory_sso_month = date_trunc('month', statutory_sso_month)::date),
+  add column statutory_sso_note    text,
+  add column statutory_confirmed_by uuid references staff.employees (id),
+  add column statutory_confirmed_at timestamptz,
   add column payroll_status      text not null default 'draft'
              check (payroll_status in ('draft', 'reviewed', 'closed', 'paid')),
   add column reviewed_at timestamptz, add column reviewed_by uuid references staff.employees (id),
   add column closed_at   timestamptz, add column closed_by   uuid references staff.employees (id),
-  add check (not sso_month_confirmed or sso_month is not null);
--- Internal deadline to send the SSO month report to the accountant (company rule: by the 5th of the next month)
--- and the SSO remittance due date as filed (15th of the month after the SSO month). Separate from pay date.
+  add check (not company_report_month_confirmed or company_report_month is not null),
+  add check ((statutory_sso_month is null) = (statutory_confirmed_at is null)),
+  add check (statutory_sso_month is null or length(trim(coalesce(statutory_sso_note, ''))) >= 5);
+-- Internal deadline to send the company report to the accountant (company rule: by the 5th of the next month),
+-- and the statutory remittance due date (15th of the month after the STATUTORY month; empty until confirmed).
 alter table staff.pay_periods
-  add column sso_report_due date generated always as ((sso_month + interval '1 month 4 days')::date) stored,
-  add column sso_remit_due  date generated always as ((sso_month + interval '1 month 14 days')::date) stored;
+  add column company_report_due  date generated always as ((company_report_month + interval '1 month 4 days')::date) stored,
+  add column statutory_remit_due date generated always as ((statutory_sso_month + interval '1 month 14 days')::date) stored;
 
--- Company rule confirmed 12 Dec 2026: SSO month M = period 26 of M-1 .. 10 of M + period 11 .. 25 of M,
--- i.e. the month in which the work period ENDS (not the pay-date month).
-create function staff.company_sso_month(p_end date) returns date
+-- Company rule confirmed 12 Dec 2026: reporting month M = period 26 of M-1 .. 10 of M + period 11 .. 25 of M,
+-- i.e. the month in which the work period ENDS. Used for the company report only.
+create function staff.company_report_month_of(p_end date) returns date
 language sql immutable set search_path = '' as $$ select date_trunc('month', p_end)::date $$;
 
-create function staff.default_sso_month() returns trigger
+create function staff.default_report_month() returns trigger
 language plpgsql set search_path = '' as $$
 begin
-  if new.sso_month is null then new.sso_month := staff.company_sso_month(new.end_date); end if;
+  if new.company_report_month is null then new.company_report_month := staff.company_report_month_of(new.end_date); end if;
   return new;
 end
 $$;
-create trigger default_sso_month before insert on staff.pay_periods for each row execute function staff.default_sso_month();
-update staff.pay_periods set sso_month = staff.company_sso_month(end_date) where sso_month is null;
+create trigger default_report_month before insert on staff.pay_periods for each row execute function staff.default_report_month();
+update staff.pay_periods set company_report_month = staff.company_report_month_of(end_date) where company_report_month is null;
 
 create table staff.payroll_period_events (
   id         bigint generated always as identity primary key,
@@ -371,10 +379,21 @@ create table staff.payroll_lines (
   amount        numeric(12, 2) not null check (amount >= 0),
   register_id   uuid,             -- loan / advance / snack purchase / diligence result
   note          text,
+  -- Suggested figure (formula not yet approved for real money) kept apart from the approved amount above.
+  suggested_amount  numeric(12, 2) check (suggested_amount is null or suggested_amount >= 0),
+  suggested_formula text references staff.formula_rules (code),
+  -- A manually entered (verified) amount must say who checked it, when, why and against what evidence.
+  review_reason text,
+  evidence_ref  text,
+  reviewed_by   uuid references staff.employees (id),
+  reviewed_at   timestamptz,
   updated_at    timestamptz not null default now(),
   updated_by    uuid references staff.employees (id) default staff.current_employee_id(),
   check ((source = 'calc') = (formula_code is not null)),
-  check ((source = 'register') = (register_id is not null))
+  check ((source = 'register') = (register_id is not null)),
+  check (source <> 'manual' or (length(trim(coalesce(review_reason, ''))) >= 5
+                                and length(trim(coalesce(evidence_ref, ''))) >= 2 and reviewed_at is not null)),
+  check (source = 'manual' or (suggested_amount is null and suggested_formula is null))
 );
 create unique index payroll_lines_plain on staff.payroll_lines (period_id, employee_id, item_code) where register_id is null;
 create unique index payroll_lines_register on staff.payroll_lines (period_id, item_code, register_id) where register_id is not null;
@@ -857,6 +876,12 @@ declare
   v_note    text;
   v_inc     numeric := 0;
   v_ded     numeric := 0;
+  v_reason  text;
+  v_evid    text;
+  v_olds    jsonb;
+  v_hit     int;
+  v_rby     uuid;
+  v_rat     timestamptz;
 begin
   perform staff.require_payroll();
   select * into v_period from staff.pay_periods where id = p_period_id for update;
@@ -884,6 +909,9 @@ begin
     holiday_work_hours = excluded.holiday_work_hours, holiday_ot_hours = excluded.holiday_ot_hours,
     attendance_checked = excluded.attendance_checked, note = excluded.note, updated_by = staff.current_employee_id();
 
+  -- Keep the previous review stamp of an unchanged manual line (same item, amount, reason and evidence).
+  select coalesce(jsonb_agg(to_jsonb(l)), '[]') into v_olds from staff.payroll_lines l
+  where l.period_id = p_period_id and l.employee_id = p_employee_id and l.source = 'manual';
   delete from staff.payroll_lines where period_id = p_period_id and employee_id = p_employee_id;
 
   for v_line in select * from jsonb_array_elements(coalesce(p_lines, '[]')) loop
@@ -894,6 +922,10 @@ begin
     v_note := nullif(trim(v_line ->> 'note'), '');
     v_formula := null;
     v_reg := null;
+    v_reason := nullif(trim(v_line ->> 'review_reason'), '');
+    v_evid := nullif(trim(v_line ->> 'evidence_ref'), '');
+    v_rby := null;
+    v_rat := null;
     if v_amt is null or v_amt < 0 or v_amt <> round(v_amt, 2) then
       raise exception 'ยอด % ของ % ไม่ถูกต้อง', v_line ->> 'amount', v_item.name;
     end if;
@@ -931,6 +963,20 @@ begin
       if v_item.code in ('OTHER_INCOME', 'OTHER_DEDUCTION', 'WAGE_ADJUST') and v_note is null then
         raise exception '% ต้องระบุเหตุผล', v_item.name;
       end if;
+      if length(coalesce(v_reason, '')) < 5 or length(coalesce(v_evid, '')) < 2 then
+        raise exception 'ยอดที่กรอกเองของ % ต้องระบุเหตุผลการตรวจ (อย่างน้อย 5 ตัวอักษร) และหลักฐานอ้างอิง', v_item.name
+          using errcode = '23514';
+      end if;
+      select o.ord - 1 into v_hit from jsonb_array_elements(v_olds) with ordinality o(x, ord)
+      where o.x ->> 'item_code' = v_item.code and (o.x ->> 'amount')::numeric = v_amt
+        and o.x ->> 'review_reason' = v_reason and o.x ->> 'evidence_ref' = v_evid
+      limit 1;
+      if v_hit is not null then
+        v_rby := (v_olds -> v_hit ->> 'reviewed_by')::uuid; v_rat := (v_olds -> v_hit ->> 'reviewed_at')::timestamptz;
+        v_olds := v_olds - v_hit;
+      else
+        v_rby := staff.current_employee_id(); v_rat := now();
+      end if;
     else
       raise exception 'source must be calc, manual or register';
     end if;
@@ -948,9 +994,12 @@ begin
     end if;
 
     insert into staff.payroll_lines (period_id, employee_id, item_code, source, formula_code, quantity, rate, amount,
-      register_id, note)
+      register_id, note, suggested_amount, suggested_formula, review_reason, evidence_ref, reviewed_by, reviewed_at)
     values (p_period_id, p_employee_id, v_item.code, v_src, v_formula, (v_line ->> 'quantity')::numeric,
-      (v_line ->> 'rate')::numeric, v_amt, v_reg, v_note);
+      (v_line ->> 'rate')::numeric, v_amt, v_reg, v_note,
+      case when v_src = 'manual' then (v_line ->> 'suggested_amount')::numeric end,
+      case when v_src = 'manual' then nullif(v_line ->> 'suggested_formula', '') end,
+      case when v_src = 'manual' then v_reason end, case when v_src = 'manual' then v_evid end, v_rby, v_rat);
     if v_item.kind = 'income' then v_inc := v_inc + v_amt;
     elsif v_item.kind = 'deduction' then v_ded := v_ded + v_amt; end if;
   end loop;
@@ -962,22 +1011,47 @@ begin
 end
 $$;
 
-create function staff.set_period_sso_month(p_period_id uuid, p_month date, p_confirmed boolean)
+create function staff.set_company_report_month(p_period_id uuid, p_month date, p_confirmed boolean)
 returns staff.pay_periods
 language plpgsql security definer set search_path = '' as $$
 declare v staff.pay_periods;
 begin
   perform staff.require_payroll();
   select * into v from staff.pay_periods where id = p_period_id for update;
-  if v.payroll_status <> 'draft' then raise exception 'เปลี่ยนเดือนประกันสังคมได้เฉพาะงวดที่เป็นร่าง'; end if;
-  if p_month is not null and date_trunc('month', p_month)::date <> staff.company_sso_month(v.end_date) then
-    raise exception 'เดือนประกันสังคมต้องเป็นเดือนที่งวดสิ้นสุด (%) ตามรอบที่บริษัทยืนยัน', to_char(staff.company_sso_month(v.end_date), 'YYYY-MM');
+  if v.payroll_status <> 'draft' then raise exception 'เปลี่ยนเดือนรายงานได้เฉพาะงวดที่เป็นร่าง'; end if;
+  if p_month is not null and date_trunc('month', p_month)::date <> staff.company_report_month_of(v.end_date) then
+    raise exception 'เดือนรายงานบริษัทต้องเป็นเดือนที่งวดสิ้นสุด (%) ตามรอบที่บริษัทยืนยัน', to_char(staff.company_report_month_of(v.end_date), 'YYYY-MM');
   end if;
-  update staff.pay_periods set sso_month = date_trunc('month', p_month)::date,
-    sso_month_confirmed = coalesce(p_confirmed, false) and p_month is not null
+  update staff.pay_periods set company_report_month = date_trunc('month', p_month)::date,
+    company_report_month_confirmed = coalesce(p_confirmed, false) and p_month is not null
   where id = p_period_id returning * into v;
-  perform staff.log_payroll(p_period_id, null, 'sso_month', null,
-    jsonb_build_object('sso_month', v.sso_month, 'confirmed', v.sso_month_confirmed));
+  perform staff.log_payroll(p_period_id, null, 'company_report_month', null,
+    jsonb_build_object('month', v.company_report_month, 'confirmed', v.company_report_month_confirmed));
+  return v;
+end
+$$;
+
+-- Statutory SSO month: entered only with the accountant's confirmation (who/when/reference). Never defaulted.
+create function staff.set_statutory_sso_month(p_period_id uuid, p_month date, p_note text)
+returns staff.pay_periods
+language plpgsql security definer set search_path = '' as $$
+declare v staff.pay_periods;
+begin
+  perform staff.require_payroll();
+  select * into v from staff.pay_periods where id = p_period_id for update;
+  if not found then raise exception 'pay period not found'; end if;
+  if exists (select 1 from staff.sso_filings f where f.company_report_month = v.company_report_month) then
+    raise exception 'รายงานนำส่งของเดือนนี้ยืนยันแล้ว แก้เดือนนำส่งไม่ได้';
+  end if;
+  if p_month is not null and length(trim(coalesce(p_note, ''))) < 5 then
+    raise exception 'ต้องระบุว่าบัญชียืนยันอย่างไร (ผู้ยืนยัน วันที่ หรือเลขอ้างอิง)';
+  end if;
+  update staff.pay_periods set statutory_sso_month = date_trunc('month', p_month)::date,
+    statutory_sso_note = case when p_month is null then null else trim(p_note) end,
+    statutory_confirmed_by = case when p_month is null then null else staff.current_employee_id() end,
+    statutory_confirmed_at = case when p_month is null then null else now() end
+  where id = p_period_id returning * into v;
+  perform staff.log_payroll(p_period_id, null, 'statutory_sso_month', p_note, jsonb_build_object('month', v.statutory_sso_month));
   return v;
 end
 $$;
@@ -990,7 +1064,7 @@ declare v staff.pay_periods;
 begin
   perform staff.require_payroll();
   select * into v from staff.pay_periods where id = p_period_id;
-  if v.sso_month is null then return; end if;
+  if v.company_report_month is null then return; end if;
   return query
   with other as (
     select l.employee_id,
@@ -1000,15 +1074,71 @@ begin
     from staff.payroll_lines l
     join staff.pay_periods pp on pp.id = l.period_id
     join staff.pay_items i on i.code = l.item_code
-    where pp.sso_month = v.sso_month and pp.id <> p_period_id
+    where pp.company_report_month = v.company_report_month and pp.id <> p_period_id
     group by l.employee_id
   ), hist as (
     select h.employee_id, sum(coalesce(h.sso_base, 0)) as base, sum(h.sso) as sso
-    from staff.payroll_history h where h.sso_month = v.sso_month group by h.employee_id
+    from staff.payroll_history h where h.sso_month = v.company_report_month group by h.employee_id
   )
   select coalesce(o.employee_id, h.employee_id), coalesce(o.base, 0) + coalesce(h.base, 0),
          coalesce(o.sso, 0) + coalesce(h.sso, 0), o.open_p
   from other o full join hist h on h.employee_id = o.employee_id;
+end
+$$;
+
+-- Everything still open in a period. The period may be marked reviewed only when this returns no rows.
+create function staff.payroll_period_issues(p_period_id uuid)
+returns table (sort int, code text, employee_code text, message text)
+language plpgsql stable security definer set search_path = '' as $$
+#variable_conflict use_column
+declare v staff.pay_periods;
+begin
+  perform staff.require_payroll();
+  select * into v from staff.pay_periods where id = p_period_id;
+  if not found then raise exception 'pay period not found'; end if;
+  if not exists (select 1 from staff.payroll_lines where period_id = p_period_id) then
+    return query select 1, 'no_lines', null::text, 'งวดนี้ยังไม่มีรายการ';
+  end if;
+  if exists (select 1 from staff.payroll_lines where period_id = p_period_id and item_code = 'SSO')
+     and not v.company_report_month_confirmed then
+    return query select 2, 'report_month', null::text, 'ยังไม่ยืนยันเดือนรายงานประกันสังคมของบริษัท';
+  end if;
+  return query
+    select 3, 'attendance', e.employee_code, 'ยังไม่ยืนยันว่าตรวจวันทำงาน/ลา/วันหยุดแล้ว'
+    from (select distinct employee_id from staff.payroll_lines where period_id = p_period_id) x
+    join staff.employees e on e.id = x.employee_id
+    left join staff.payroll_inputs i on i.period_id = p_period_id and i.employee_id = x.employee_id
+    where not coalesce(i.attendance_checked, false);
+  return query
+    select 4, 'profile', e.employee_code, 'ยังไม่ยืนยันวิธีหักประกันสังคม/ภาษีรายบุคคล'
+    from (select distinct employee_id from staff.payroll_lines where period_id = p_period_id) x
+    join staff.employees e on e.id = x.employee_id
+    join staff.payroll_profiles pr on pr.employee_id = x.employee_id
+    where pr.sso_mode = 'unconfirmed' or pr.tax_mode = 'unconfirmed';
+  return query
+    select 5, 'diligence_stale', e.employee_code, 'ผลเบี้ยขยันถูกแก้หรือรอตรวจ ต้องดึงผลล่าสุดใหม่'
+    from staff.payroll_lines l join staff.diligence_results r on r.id = l.register_id
+    join staff.employees e on e.id = l.employee_id
+    where l.period_id = p_period_id and l.item_code = 'DILIGENCE' and (r.status <> 'current' or r.needs_review);
+  -- Diligence is decided in the period ending on the 25th: every eligible person needs a settled result.
+  if extract(day from v.end_date) = 25 then
+    return query
+      select 6, 'diligence_open', e.employee_code,
+        case when r.id is null then 'ยังไม่ประเมินเบี้ยขยันรอบนี้'
+             when r.result = 'needs_decision' then 'เบี้ยขยัน: รอผู้ใช้ตัดสินกรณีเริ่มงานกลางรอบ'
+             else 'เบี้ยขยัน: รอตรวจสิทธิ' end
+      from (select distinct employee_id from staff.payroll_lines where period_id = p_period_id) x
+      join staff.employees e on e.id = x.employee_id
+      join staff.payroll_profiles pr on pr.employee_id = x.employee_id and pr.diligence_mode = 'eligible'
+      left join staff.diligence_results r on r.employee_id = x.employee_id and r.status = 'current'
+        and r.round_month = date_trunc('month', v.end_date)::date
+      where r.id is null or r.result in ('pending', 'needs_decision') or r.needs_review;
+  end if;
+  return query
+    select 7, 'manual_review', e.employee_code, it.name || ': ยอดกรอกเองไม่มีผู้ตรวจ/หลักฐาน'
+    from staff.payroll_lines l join staff.pay_items it on it.code = l.item_code
+    join staff.employees e on e.id = l.employee_id
+    where l.period_id = p_period_id and l.source = 'manual' and (l.reviewed_at is null or l.evidence_ref is null);
 end
 $$;
 
@@ -1023,27 +1153,11 @@ begin
   select * into v from staff.pay_periods where id = p_period_id for update;
   if not found then raise exception 'pay period not found'; end if;
   if v.payroll_status = 'draft' and p_status = 'reviewed' then
-    if not exists (select 1 from staff.payroll_lines where period_id = p_period_id) then
-      raise exception 'งวดนี้ยังไม่มีรายการ';
-    end if;
-    if exists (select 1 from staff.payroll_lines where period_id = p_period_id and item_code = 'SSO')
-       and not v.sso_month_confirmed then
-      raise exception 'ต้องเลือกและยืนยันเดือนประกันสังคมของงวดนี้ก่อน';
-    end if;
-    select string_agg(e.employee_code, ', ' order by e.employee_code) into v_bad
-    from staff.payroll_lines l join staff.diligence_results r on r.id = l.register_id
-    join staff.employees e on e.id = l.employee_id
-    where l.period_id = p_period_id and l.item_code = 'DILIGENCE' and (r.status <> 'current' or r.needs_review);
+    -- "Reviewed" is refused while ANY required item is still open (not just warned).
+    select string_agg(coalesce(employee_code || ': ', '') || message, '; ' order by sort, employee_code) into v_bad
+    from staff.payroll_period_issues(p_period_id);
     if v_bad is not null then
-      raise exception 'ผลเบี้ยขยันถูกแก้หรือรอตรวจ ต้องดึงผลล่าสุดใหม่: %', v_bad;
-    end if;
-    select string_agg(e.employee_code, ', ' order by e.employee_code) into v_bad
-    from (select distinct employee_id from staff.payroll_lines where period_id = p_period_id) x
-    join staff.employees e on e.id = x.employee_id
-    join staff.payroll_profiles pr on pr.employee_id = x.employee_id
-    where pr.sso_mode = 'unconfirmed' or pr.tax_mode = 'unconfirmed';
-    if v_bad is not null then
-      raise exception 'ยังไม่ยืนยันวิธีหักประกันสังคม/ภาษีรายบุคคล: %', v_bad;
+      raise exception 'ยังตรวจไม่ครบ: %', v_bad using errcode = '23514';
     end if;
     update staff.pay_periods set payroll_status = 'reviewed', reviewed_at = now(),
       reviewed_by = staff.current_employee_id() where id = p_period_id returning * into v;
@@ -1060,6 +1174,14 @@ begin
   perform staff.log_payroll(p_period_id, null, 'status_' || p_status, p_note, null);
   return v;
 end
+$$;
+
+-- Thai short date, e.g. 1 ธ.ค. 2569 (Buddhist year).
+create function staff.th_date(p date) returns text
+language sql immutable set search_path = '' as $$
+  select extract(day from p)::int || ' ' ||
+    (array['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'])[extract(month from p)::int]
+    || ' ' || (extract(year from p)::int + 543)
 $$;
 
 -- Closes a REVIEWED period: writes the slip drafts through staff.import_payslips (PR #6 flow).
@@ -1097,7 +1219,12 @@ begin
       'total_deduction', coalesce(sum(l.amount) filter (where it.kind = 'deduction'), 0)::text,
       'net_pay', (coalesce(sum(l.amount) filter (where it.kind = 'income'), 0)
                   - coalesce(sum(l.amount) filter (where it.kind = 'deduction'), 0))::text,
-      'note', case when pr.pay_group = 'security_guard' then 'รอตรวจสูตรเฉพาะ รปภ. (ยอดที่ตรวจแล้ว)' end
+      'note', nullif(concat_ws(' · ',
+                case when pr.pay_group = 'security_guard' then 'รอตรวจสูตรเฉพาะ รปภ. (ยอดที่ตรวจแล้ว)' end,
+                (select string_agg('เบี้ยขยันรอบ ' || staff.th_date((r.round_month - interval '1 month' + interval '25 days')::date)
+                          || '–' || staff.th_date(r.round_month + 24) || ' จ่าย ' || staff.th_date(v.pay_date), ', ')
+                 from staff.payroll_lines dl join staff.diligence_results r on r.id = dl.register_id
+                 where dl.period_id = p_period_id and dl.employee_id = e.id and dl.item_code = 'DILIGENCE')), '')
     ) as r
     from staff.payroll_lines l
     join staff.pay_items it on it.code = l.item_code
@@ -1637,7 +1764,8 @@ begin
   end loop;
   foreach f in array array[
     'set_formula_status(text, text, text, date)', 'formula_enabled(text)', 'debt_balance(text, uuid)', 'payroll_people()',
-    'save_payroll_employee(uuid, uuid, jsonb, jsonb)', 'set_period_sso_month(uuid, date, boolean)',
+    'save_payroll_employee(uuid, uuid, jsonb, jsonb)', 'set_company_report_month(uuid, date, boolean)', 'set_statutory_sso_month(uuid, date, text)',
+    'payroll_period_issues(uuid)',
     'payroll_sso_context(uuid)', 'set_payroll_status(uuid, text, text)', 'close_payroll_period(uuid, text)',
     'confirm_payroll_payment(uuid, uuid, numeric, text, text, date, text)', 'reverse_payroll_payment(uuid, text)',
     'record_debt_entry(text, uuid, text, numeric, text)', 'evaluate_diligence(uuid, date, text)',
@@ -1653,7 +1781,8 @@ $$;
 -- ---------------------------------------------------------------------------
 -- SSO by the company's SSO month. Only closed/paid periods count as final; open ones are shown with their status.
 create view staff.sso_period_report with (security_invoker = true) as
-select pp.sso_month, pp.sso_report_due, pp.sso_remit_due, l.employee_id, pp.id as period_id, pp.name as period_name,
+select pp.company_report_month, pp.company_report_due, pp.statutory_sso_month, pp.statutory_remit_due, pp.statutory_sso_note,
+  l.employee_id, pp.id as period_id, pp.name as period_name,
   pp.start_date, pp.end_date, pp.pay_date, pp.payroll_status,
   case when extract(day from pp.end_date) = 10 then 1 when extract(day from pp.end_date) = 25 then 2 end as period_no,
   sum(case when i.in_sso_base = 'yes' then l.amount else 0 end) as sso_base,
@@ -1661,9 +1790,55 @@ select pp.sso_month, pp.sso_report_due, pp.sso_remit_due, l.employee_id, pp.id a
 from staff.payroll_lines l
 join staff.pay_periods pp on pp.id = l.period_id
 join staff.pay_items i on i.code = l.item_code
-where pp.sso_month is not null
-group by pp.sso_month, pp.sso_report_due, pp.sso_remit_due, l.employee_id, pp.id, pp.name, pp.start_date, pp.end_date,
-  pp.pay_date, pp.payroll_status;
+where pp.company_report_month is not null
+group by pp.company_report_month, pp.company_report_due, pp.statutory_sso_month, pp.statutory_remit_due, pp.statutory_sso_note,
+  l.employee_id, pp.id, pp.name, pp.start_date, pp.end_date, pp.pay_date, pp.payroll_status;
+
+-- Confirming the SSO filing report of a company month: blocked until every period in it is closed and has an
+-- accountant-confirmed statutory month (a warning alone is not enough).
+create table staff.sso_filings (
+  id                   uuid primary key default gen_random_uuid(),
+  company_report_month date not null unique,
+  statutory_months     date[] not null,
+  note                 text not null check (length(trim(note)) >= 5),
+  confirmed_by         uuid references staff.employees (id) default staff.current_employee_id(),
+  confirmed_at         timestamptz not null default now()
+);
+create trigger append_only before update or delete on staff.sso_filings for each row execute function staff.block_change();
+alter table staff.sso_filings enable row level security;
+create policy payroll_read on staff.sso_filings for select to authenticated using (staff.is_payroll());
+grant select on staff.sso_filings to authenticated;
+grant all on staff.sso_filings to service_role;
+
+create function staff.confirm_sso_filing(p_month date, p_note text) returns staff.sso_filings
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_bad text;
+  v     staff.sso_filings;
+begin
+  perform staff.require_payroll();
+  if length(trim(coalesce(p_note, ''))) < 5 then raise exception 'ต้องระบุหมายเหตุการยืนยัน'; end if;
+  if not exists (select 1 from staff.pay_periods where company_report_month = p_month) then
+    raise exception 'ไม่มีงวดในเดือนรายงานนี้';
+  end if;
+  select string_agg(name, ', ' order by start_date) into v_bad from staff.pay_periods
+  where company_report_month = p_month and statutory_sso_month is null;
+  if v_bad is not null then
+    raise exception 'บัญชียังไม่ยืนยันเดือนนำส่งตามกฎหมายของงวด: %', v_bad using errcode = '42501';
+  end if;
+  select string_agg(name, ', ' order by start_date) into v_bad from staff.pay_periods
+  where company_report_month = p_month and payroll_status not in ('closed', 'paid');
+  if v_bad is not null then raise exception 'ยังมีงวดที่ยังไม่ปิด: %', v_bad; end if;
+  insert into staff.sso_filings (company_report_month, statutory_months, note)
+  select p_month, array_agg(distinct statutory_sso_month order by statutory_sso_month), trim(p_note)
+  from staff.pay_periods where company_report_month = p_month
+  returning * into v;
+  return v;
+end
+$$;
+
+revoke all on function staff.confirm_sso_filing(date, text) from public, anon;
+grant execute on function staff.confirm_sso_filing(date, text) to authenticated, service_role;
 
 -- Welfare fund by DEDUCTION month (= month of the pay date: contributions are deducted when wages are paid).
 -- Deliberately NOT tied to the SSO month mapping.

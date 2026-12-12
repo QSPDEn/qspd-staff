@@ -142,3 +142,11 @@ export function suggestFund(lines: { item_code: string; amount: Satang }[], item
     { item_code: 'FUND_EMPLOYER', formula_code: 'F2', quantity: null, rate: f.rate.employer, amount: f.employer, canCalc: false, note: 'นายจ้างสมทบ ไม่หักจากรับสุทธิ' },
   ]
 }
+
+/**
+ * A manually entered (verified) amount must carry a review reason (>= 5 chars) and an evidence reference
+ * before it can be saved; the server enforces the same rule and stamps reviewer + time.
+ */
+export function manualReviewMissing(l: { source: string; review_reason: string | null; evidence_ref: string | null }): boolean {
+  return l.source === 'manual' && ((l.review_reason ?? '').trim().length < 5 || (l.evidence_ref ?? '').trim().length < 2)
+}

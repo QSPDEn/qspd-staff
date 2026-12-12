@@ -46,7 +46,7 @@ export function PayrollWorkPage() {
               {period && <WorksheetTab key={period.id} base={base} period={period} reloadBase={reloadBase} />}
             </>
           )}
-          {tab === 'reports' && <ReportsTab base={base} />}
+          {tab === 'reports' && <ReportsTab base={base} reloadBase={reloadBase} />}
           {tab === 'diligence' && <DiligenceTab base={base} />}
           {tab === 'registers' && <RegistersTab base={base} />}
           {tab === 'setup' && <SetupTab base={base} isAdmin={employee?.role === 'admin'} reloadBase={reloadBase} />}

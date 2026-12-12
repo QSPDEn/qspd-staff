@@ -1,20 +1,23 @@
 // One-page payroll worksheet: list of people for the period + side panel to enter units, check suggestions,
 // add manual / register lines, and see previous period / this period / month / YTD.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  loadPeriod, loadRegisters, loadDiligence, rateOn, PAYROLL_STATUS,
-  type DiligenceResult, type InputRow, type LineRow, type Payment, type Period, type SsoContext, type Ytd,
+  loadPeriod, loadRegisters, loadDiligence, loadIssues, rateOn, PAYROLL_STATUS,
+  type DiligenceResult, type PeriodIssue, type InputRow, type LineRow, type Payment, type Period, type SsoContext, type Ytd,
 } from '../../../lib/payroll/api'
 import { fmtBaht, toSatang } from '../../../lib/payroll/money'
-import { roundPaidBy, RESULT_LABEL } from '../../../lib/payroll/diligence'
-import { companySsoMonth, payDateMonth } from '../../../lib/payroll/sso'
-import { EMPTY_INPUTS, suggestFund, suggestLines, suggestSso, totals, type Inputs, type SuggestedLine } from '../../../lib/payroll/worksheet'
+import { diligencePayDate, diligenceSlipNote, roundDates, roundPaidBy, RESULT_LABEL } from '../../../lib/payroll/diligence'
+import { companySsoMonth } from '../../../lib/payroll/sso'
+import { EMPTY_INPUTS, manualReviewMissing, suggestFund, suggestLines, suggestSso, totals, type Inputs, type SuggestedLine } from '../../../lib/payroll/worksheet'
 import { supabase } from '../../../lib/supabase'
 import { errorText } from '../../../lib/text'
 import { dateText } from '../../../lib/time'
 import type { Base } from './PayrollWorkPage'
 
-type Draft = { item_code: string; source: 'calc' | 'manual' | 'register'; formula_code: string | null; quantity: number | null; rate: number | null; amount: string; register_id: string | null; note: string }
+type Draft = { item_code: string; source: 'calc' | 'manual' | 'register'; formula_code: string | null; quantity: number | null; rate: number | null; amount: string; register_id: string | null; note: string
+  suggested_amount: string | null; suggested_formula: string | null; review_reason: string; evidence_ref: string; reviewed_at: string | null; reviewed_by: string | null }
+const NO_REVIEW = { suggested_amount: null, suggested_formula: null, review_reason: '', evidence_ref: '', reviewed_at: null, reviewed_by: null }
+const reviewMissing = manualReviewMissing
 type PeriodData = Awaited<ReturnType<typeof loadPeriod>>
 type Regs = Awaited<ReturnType<typeof loadRegisters>>
 
@@ -29,6 +32,7 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
   const [data, setData] = useState<PeriodData | null>(null)
   const [regs, setRegs] = useState<Regs | null>(null)
   const [dil, setDil] = useState<DiligenceResult[]>([])
+  const [issues, setIssues] = useState<PeriodIssue[] | null>(null)
   const [sel, setSel] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -42,8 +46,8 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
 
   const reload = useCallback(async () => {
     try {
-      const [d, r, g] = await Promise.all([loadPeriod(period), loadRegisters(), round ? loadDiligence(round) : Promise.resolve([])])
-      setData(d); setRegs(r); setDil(g.filter((x) => x.status === 'current'))
+      const [d, r, g, iss] = await Promise.all([loadPeriod(period), loadRegisters(), round ? loadDiligence(round) : Promise.resolve([]), loadIssues(period.id)])
+      setData(d); setRegs(r); setDil(g.filter((x) => x.status === 'current')); setIssues(iss)
     } catch (e) { setMsg({ ok: false, text: errorText(e) }) }
   }, [period, round])
   useEffect(() => { void reload() }, [reload])
@@ -77,19 +81,25 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
       {msg && <p className={msg.ok ? 'ok card' : 'error card'}>{msg.text}</p>}
       <section className="card">
         <h2>{period.name} <span className="small warn">{PAYROLL_STATUS[period.payroll_status]}</span></h2>
-        <p className="muted small">รอบทำงาน {dateText(period.start_date)} – {dateText(period.end_date)} · วันที่จ่าย {period.pay_date ? dateText(period.pay_date) : '—'}
-          {round ? ` · งวดนี้จ่ายเบี้ยขยันรอบ ${round.slice(0, 7)}` : ' · งวดนี้ไม่จ่ายเบี้ยขยัน'}</p>
-        <div className="row">
-          <span>เดือนประกันสังคม <b>{(period.sso_month ?? companySsoMonth(period.end_date)).slice(0, 7)}</b> (ตามรอบบริษัท: เดือนที่งวดสิ้นสุด)
-            · ส่งบัญชีภายใน {period.sso_report_due ? dateText(period.sso_report_due) : '—'} · ครบกำหนดนำส่ง สปส. {period.sso_remit_due ? dateText(period.sso_remit_due) : '—'}</span>
-          <label className="check"><input type="checkbox" checked={period.sso_month_confirmed} disabled={!editable || busy}
-            onChange={(e) => run(e.target.checked ? 'ยืนยันเดือนประกันสังคมแล้ว' : 'ยกเลิกการยืนยัน', () => supabase.rpc('set_period_sso_month', { p_period_id: period.id, p_month: period.sso_month ?? companySsoMonth(period.end_date), p_confirmed: e.target.checked }))} />
-            ยืนยันเดือนประกันสังคม</label>
-        </div>
-        {period.pay_date && payDateMonth(period.pay_date) !== (period.sso_month ?? companySsoMonth(period.end_date)) && (
-          <p className="warn small">ข้อสังเกตรอตรวจ: งวดนี้จ่ายในเดือน {period.pay_date.slice(0, 7)} แต่รายงานในเดือนประกันสังคม {(period.sso_month ?? '').slice(0, 7)} ตามรอบบริษัท ม.47 ผูกการหักกับการจ่ายค่าจ้าง (ระบบคงรอบบริษัท ไม่เปลี่ยนเอง)</p>
-        )}
-        <p className="muted small">ระบบเก็บรอบทำงาน วันจ่าย เดือนประกันสังคม และวันครบกำหนดแยกกัน และหักเฉพาะส่วนที่ยังไม่ได้หักในเดือนเดียวกัน (ไม่ถือว่าทุกคนต้องหักครบ 875)</p>
+        <p className="muted small">รอบทำงาน {dateText(period.start_date)} – {dateText(period.end_date)} · วันที่จ่าย {period.pay_date ? dateText(period.pay_date) : '—'}</p>
+        {round ? (
+          <p className="small">งวดนี้จ่ายเบี้ยขยันรอบ {dateText(roundDates(round).p1From)} – {dateText(roundDates(round).p2To)} · <b>วันจ่ายจริง {dateText(diligencePayDate(round, [period]).date)}</b>
+            <span className="muted"> · สลิปแสดง “{diligenceSlipNote(round, diligencePayDate(round, [period]).date)}”</span></p>
+        ) : <p className="muted small">งวดนี้ไม่จ่ายเบี้ยขยัน (จ่ายเฉพาะงวดที่สิ้นสุดวันที่ 25)</p>}
+        <table className="small">
+          <tbody>
+            <tr><th>เดือนรายงานบริษัท</th>
+              <td><b>{(period.company_report_month ?? companySsoMonth(period.end_date)).slice(0, 7)}</b> (รอบ 26–10 + 11–25 = เดือนที่งวดสิ้นสุด) · ส่งบัญชีภายใน {period.company_report_due ? dateText(period.company_report_due) : '—'}
+                <label className="check"><input type="checkbox" checked={period.company_report_month_confirmed} disabled={!editable || busy}
+                  onChange={(e) => run(e.target.checked ? 'ยืนยันเดือนรายงานบริษัทแล้ว' : 'ยกเลิกการยืนยัน', () => supabase.rpc('set_company_report_month', { p_period_id: period.id, p_month: period.company_report_month ?? companySsoMonth(period.end_date), p_confirmed: e.target.checked }))} />
+                  ยืนยันเดือนรายงานบริษัท</label></td></tr>
+            <tr><th>เดือนนำส่งตามกฎหมาย</th>
+              <td>{period.statutory_sso_month
+                ? <><b>{period.statutory_sso_month.slice(0, 7)}</b> · ครบกำหนดนำส่ง สปส. {period.statutory_remit_due ? dateText(period.statutory_remit_due) : '—'} · {period.statutory_sso_note}</>
+                : <span className="error">ยังไม่ยืนยัน (บัญชีต้องยืนยันในแท็บรายงาน) · ไม่ตั้งตามเดือนบริษัทอัตโนมัติ · ยืนยันรายงานนำส่งไม่ได้จนกว่าจะยืนยัน</span>}</td></tr>
+          </tbody>
+        </table>
+        <p className="muted small">ระบบเก็บรอบทำงาน วันจ่าย เดือนรายงานบริษัท เดือนนำส่งตามกฎหมาย และวันครบกำหนดแยกกัน หักเฉพาะส่วนที่ยังไม่ได้หักในเดือนรายงานเดียวกัน (ไม่ถือว่าทุกคนต้องหักครบ 875)</p>
       </section>
 
       {noProfile.length > 0 && <p className="warn card small">ยังไม่ตั้งค่าผู้รับเงิน {noProfile.length} คน: {noProfile.map((p) => p.employee_code).join(', ')} (ไปที่แท็บตั้งค่า)</p>}
@@ -123,10 +133,20 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
       </div>
 
       <section className="card">
+        <h2>ผลตรวจงวด</h2>
+        {issues === null ? <p className="muted small">กำลังตรวจ…</p> : issues.length === 0 ? (
+          <p className="ok">ตรวจครบแล้ว: ไม่มีข้อมูลจำเป็นค้าง</p>
+        ) : (
+          <div className="error small"><b>ยังตรวจไม่ครบ ({issues.length} รายการ)</b> · ยืนยัน “ตรวจแล้ว” ไม่ได้จนกว่าจะแก้ครบ
+            <ul>{issues.map((x, i) => <li key={i}>{x.employee_code ? `${x.employee_code}: ` : ''}{x.message}</li>)}</ul></div>
+        )}
+      </section>
+
+      <section className="card">
         <h2>ขั้นตอนงวด</h2>
         <p className="muted small">ร่าง → ตรวจแล้ว → ปิดงวด (สร้างสลิปฉบับร่างในหน้า “สลิป” เพื่อตรวจ PDF และเผยแพร่ตามเดิม) → ยืนยันจ่ายรายคน (ตัดหนี้เงินกู้/เงินเบิก/ค่าขนมตอนนี้เท่านั้น)</p>
         <div className="row">
-          {period.payroll_status === 'draft' && <button className="primary" disabled={busy} onClick={() => run('ยืนยันตรวจแล้ว', () => supabase.rpc('set_payroll_status', { p_period_id: period.id, p_status: 'reviewed' }))}>ยืนยันตรวจแล้ว</button>}
+          {period.payroll_status === 'draft' && <button className="primary" disabled={busy || !issues || issues.length > 0} onClick={() => run('ยืนยันตรวจแล้ว', () => supabase.rpc('set_payroll_status', { p_period_id: period.id, p_status: 'reviewed' }))}>ยืนยันตรวจแล้ว</button>}
           {period.payroll_status === 'reviewed' && <button className="primary" disabled={busy} onClick={() => run('ปิดงวดแล้ว สลิปฉบับร่างพร้อมตรวจในหน้า “สลิป”', () => supabase.rpc('close_payroll_period', { p_period_id: period.id, p_reason: reason || null }))}>ปิดงวด → สร้างสลิปฉบับร่าง</button>}
           {(period.payroll_status === 'reviewed' || period.payroll_status === 'closed') && (
             <>
@@ -207,7 +227,9 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
   const [checked, setChecked] = useState(saved?.attendance_checked ?? false)
   const [lines, setLines] = useState<Draft[]>(data.lines.filter((l) => l.employee_id === empId).map((l) => ({
     item_code: l.item_code, source: l.source, formula_code: l.formula_code, quantity: l.quantity, rate: l.rate,
-    amount: String(l.amount), register_id: l.register_id, note: l.note ?? '' })))
+    amount: String(l.amount), register_id: l.register_id, note: l.note ?? '',
+    suggested_amount: l.suggested_amount === null ? null : String(l.suggested_amount), suggested_formula: l.suggested_formula,
+    review_reason: l.review_reason ?? '', evidence_ref: l.evidence_ref ?? '', reviewed_at: l.reviewed_at, reviewed_by: l.reviewed_by })))
   const [busy, setBusy] = useState(false)
   const isGuard = profile.pay_group === 'security_guard'
 
@@ -219,7 +241,7 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
     if (!rest.includes(d.getUTCDay())) workDays++
   }
   const ctx = { formulas, normalHours: base.normalHours,
-    sso: period.sso_month ? { month: period.sso_month, prevBase: toSatang(ctxSso?.prev_base ?? 0), prevDeducted: toSatang(ctxSso?.prev_sso ?? 0) } : null,
+    sso: period.company_report_month ? { month: period.company_report_month, prevBase: toSatang(ctxSso?.prev_base ?? 0), prevDeducted: toSatang(ctxSso?.prev_sso ?? 0) } : null,
     period: { start: period.start_date, end: period.end_date, payDate: period.pay_date, workHours: workDays * base.normalHours },
     person: { hiredOn: person.hired_on, leftOn: person.left_on,
       rateChangedInPeriod: base.rates.some((r) => r.employee_id === empId && r.effective_from > period.start_date && r.effective_from <= period.end_date) },
@@ -235,18 +257,22 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
   const applySuggestion = (s: SuggestedLine) => {
     const rest = lines.filter((l) => !(l.item_code === s.item_code && l.source !== 'register'))
     setLines([...rest, { item_code: s.item_code, source: s.canCalc ? 'calc' : 'manual', formula_code: s.canCalc ? s.formula_code : null,
-      quantity: s.quantity, rate: s.rate, amount: (s.amount / 100).toFixed(2), register_id: null,
-      note: s.canCalc ? '' : `ตรวจแล้วจากค่าแนะนำ ${s.formula_code ?? ''}` }])
+      quantity: s.quantity, rate: s.rate, amount: (s.amount / 100).toFixed(2), register_id: null, note: '', ...NO_REVIEW,
+      // A suggestion from a formula that is not approved stays a suggestion; the approved amount needs reviewer + evidence.
+      ...(s.canCalc ? {} : { suggested_amount: (s.amount / 100).toFixed(2), suggested_formula: s.formula_code }) }])
   }
   const addRegister = (item: string, id: string, amount: number) => {
     if (lines.some((l) => l.register_id === id)) return
-    setLines([...lines, { item_code: item, source: 'register', formula_code: null, quantity: null, rate: null, amount: amount.toFixed(2), register_id: id, note: '' }])
+    setLines([...lines, { item_code: item, source: 'register', formula_code: null, quantity: null, rate: null, amount: amount.toFixed(2), register_id: id, note: '', ...NO_REVIEW }])
   }
+  const missing = lines.filter(reviewMissing)
   const save = async () => {
+    if (missing.length) return onError(`ยอดกรอกเองต้องระบุเหตุผลการตรวจและหลักฐานอ้างอิง: ${missing.map((l) => itemMap.get(l.item_code)?.name).join(', ')}`)
     setBusy(true)
     const r = await supabase.rpc('save_payroll_employee', {
       p_period_id: period.id, p_employee_id: empId, p_inputs: { ...inp, attendance_checked: checked },
-      p_lines: lines.map((l) => ({ ...l, amount: l.amount.replace(/,/g, '') })),
+      p_lines: lines.map((l) => ({ ...l, amount: l.amount.replace(/,/g, ''),
+        suggested_amount: l.suggested_amount === null ? null : l.suggested_amount.replace(/,/g, '') })),
     })
     setBusy(false)
     if (r.error) return onError(errorText(r.error))
@@ -296,19 +322,37 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
 
       <h3>รายการของงวดนี้</h3>
       <table className="slip"><tbody>
-        {lines.map((l, i) => (
-          <tr key={i}>
-            <td>{itemMap.get(l.item_code)?.name} <span className="muted small">{l.source === 'calc' ? `สูตร ${l.formula_code}` : l.source === 'register' ? 'จากทะเบียน' : 'กรอกเอง'}</span></td>
-            <td><input inputMode="decimal" value={l.amount} disabled={!editable || l.source !== 'manual'} style={{ width: 100 }}
-              onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, amount: e.target.value } : x))} /></td>
-            <td><input placeholder="หมายเหตุ/เหตุผล" value={l.note} disabled={!editable} onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, note: e.target.value } : x))} /></td>
-            <td><button className="link" disabled={!editable} onClick={() => setLines(lines.filter((_, j) => j !== i))}>ลบ</button></td>
-          </tr>
-        ))}
+        {lines.map((l, i) => {
+          const upd = (v: Partial<Draft>) => setLines(lines.map((x, j) => j === i ? { ...x, ...v } : x))
+          return (
+            <Fragment key={i}>
+              <tr>
+                <td>{itemMap.get(l.item_code)?.name} <span className="muted small">{l.source === 'calc' ? `สูตร ${l.formula_code}` : l.source === 'register' ? 'จากทะเบียน' : 'ยอดที่ตรวจแล้ว (กรอกเอง)'}</span></td>
+                <td><input inputMode="decimal" value={l.amount} disabled={!editable || l.source !== 'manual'} style={{ width: 100 }}
+                  onChange={(e) => upd({ amount: e.target.value })} /></td>
+                <td><input placeholder="หมายเหตุ" value={l.note} disabled={!editable} onChange={(e) => upd({ note: e.target.value })} /></td>
+                <td><button className="link" disabled={!editable} onClick={() => setLines(lines.filter((_, j) => j !== i))}>ลบ</button></td>
+              </tr>
+              {l.source === 'manual' && (
+                <tr className="review"><td colSpan={4} className="small">
+                  <div>ยอดแนะนำ {l.suggested_amount !== null ? <b>{fmtBaht(safeSatang(l.suggested_amount))}</b> : '—'}{l.suggested_formula ? ` (สูตร ${l.suggested_formula} รอยืนยัน)` : ''}
+                    {' '}· ยอดอนุมัติ <b>{fmtBaht(safeSatang(l.amount))}</b>
+                    {l.suggested_amount !== null && safeSatang(l.suggested_amount) !== safeSatang(l.amount) && <span className="warn"> · ต่างจากยอดแนะนำ {fmtBaht(safeSatang(l.amount) - safeSatang(l.suggested_amount))}</span>}</div>
+                  <div className="grid2">
+                    <label>เหตุผลการตรวจ<input value={l.review_reason} disabled={!editable} placeholder="เช่น ตรวจกับใบลงเวลา/ยืนยันกับบัญชี" onChange={(e) => upd({ review_reason: e.target.value })} /></label>
+                    <label>หลักฐานอ้างอิง<input value={l.evidence_ref} disabled={!editable} placeholder="เลขเอกสาร/ชื่อไฟล์/แถว" onChange={(e) => upd({ evidence_ref: e.target.value })} /></label>
+                  </div>
+                  <div className="muted">{l.reviewed_at ? `ผู้ตรวจ ${reviewerName(base, l.reviewed_by)} · ${new Date(l.reviewed_at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })}` : 'ผู้ตรวจและเวลาบันทึกอัตโนมัติเมื่อกดบันทึก'}
+                    {reviewMissing(l) && <span className="error"> · ยังขาดเหตุผล/หลักฐาน</span>}</div>
+                </td></tr>
+              )}
+            </Fragment>
+          )
+        })}
       </tbody></table>
       {editable && (
         <div className="row">
-          <select value="" onChange={(e) => e.target.value && setLines([...lines, { item_code: e.target.value, source: 'manual', formula_code: null, quantity: null, rate: null, amount: '0', register_id: null, note: '' }])}>
+          <select value="" onChange={(e) => e.target.value && setLines([...lines, { item_code: e.target.value, source: 'manual', formula_code: null, quantity: null, rate: null, amount: '0', register_id: null, note: '', ...NO_REVIEW }])}>
             <option value="">+ เพิ่มรายการกรอกเอง</option>
             {manualItems.map((i) => <option key={i.code} value={i.code}>{i.name}{i.condition_note ? ` (${i.condition_note})` : ''}</option>)}
           </select>
@@ -367,4 +411,10 @@ function safeSatang(s: string): number {
 }
 function sumBase(lines: { item_code: string; amount: number }[], items: Map<string, { in_sso_base: string }>) {
   return lines.filter((l) => items.get(l.item_code)?.in_sso_base === 'yes').reduce((a, b) => a + b.amount, 0)
+}
+
+function reviewerName(base: Base, id: string | null): string {
+  if (!id) return '—'
+  const p = base.people.find((x) => x.id === id)
+  return p ? `${p.employee_code} ${p.full_name}` : 'ผู้ใช้ระบบ'
 }

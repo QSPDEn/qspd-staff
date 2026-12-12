@@ -71,7 +71,7 @@ describe.skipIf(!url || !serviceKey)('payroll worksheet', () => {
   })
 
   it('enabled formulas save as calculated lines; pending ones and guards are refused', async () => {
-    const p = await P.ppay.client.from('pay_periods').insert({ name: `11-25 พ.ย.-${run}`, period_type: 'custom', start_date: '2026-11-11', end_date: '2026-11-25', pay_date: '2026-12-01' }).select().single()
+    const p = await P.ppay.client.from('pay_periods').insert({ name: `26 พ.ย.-10 ธ.ค.-${run}`, period_type: 'custom', start_date: '2026-11-26', end_date: '2026-12-10', pay_date: '2026-12-16' }).select().single()
     expect(p.error).toBeNull()
     periodId = p.data.id
     const ot = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pemp.employeeId, p_inputs: {},
@@ -80,14 +80,20 @@ describe.skipIf(!url || !serviceKey)('payroll worksheet', () => {
     const guard = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pgrd.employeeId, p_inputs: {},
       p_lines: [{ item_code: 'WAGE_MONTHLY', source: 'calc', formula_code: 'W1', amount: 15000 }] })
     expect(guard.error?.message).toContain('รปภ.')
-    const g2 = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pgrd.employeeId, p_inputs: {},
+    const noEvidence = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pgrd.employeeId, p_inputs: {},
       p_lines: [{ item_code: 'GUARD_PAY', source: 'manual', amount: 7500 }] })
+    expect(noEvidence.error?.message).toContain('หลักฐานอ้างอิง')
+    const g2 = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pgrd.employeeId, p_inputs: {},
+      p_lines: [{ item_code: 'GUARD_PAY', source: 'manual', amount: 7500, suggested_amount: 7400, review_reason: 'ตรวจกับใบลงเวลา รปภ.', evidence_ref: 'TS-G-01' }] })
     expect(g2.error).toBeNull()
+    const gl = await P.ppay.client.from('payroll_lines').select('amount, suggested_amount, review_reason, evidence_ref, reviewed_at').eq('period_id', periodId).eq('employee_id', P.pgrd.employeeId).single()
+    expect(gl.data).toMatchObject({ amount: 7500, suggested_amount: 7400, evidence_ref: 'TS-G-01' })
+    expect(gl.data!.reviewed_at).not.toBeNull()
     const ok = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pemp.employeeId, p_inputs: { days_worked: 13 },
       p_lines: [
         { item_code: 'WAGE_MONTHLY', source: 'calc', formula_code: 'W1', quantity: 0.5, rate: 30000, amount: 15000 },
         { item_code: 'ALLOWANCE', source: 'calc', formula_code: 'R_DAY', quantity: 13, rate: 50, amount: 650 },
-        { item_code: 'SSO', source: 'manual', amount: 750 },
+        { item_code: 'SSO', source: 'manual', amount: 750, review_reason: 'บัญชีตรวจยอดเดือน', evidence_ref: '11-69.xlsx' },
         { item_code: 'LOAN', source: 'register', register_id: loanId, amount: 1000 },
       ] })
     expect(ok.error).toBeNull()
@@ -97,19 +103,33 @@ describe.skipIf(!url || !serviceKey)('payroll worksheet', () => {
   })
 
   it('review needs a confirmed SSO month; close creates slip drafts; payment cuts the loan once', async () => {
-    expect((await P.ppay.client.rpc('set_payroll_status', { p_period_id: periodId, p_status: 'reviewed' })).error?.message).toContain('เดือนประกันสังคม')
-    expect((await P.ppay.client.rpc('set_period_sso_month', { p_period_id: periodId, p_month: '2026-11-01', p_confirmed: true })).error).toBeNull()
+    const issues = await P.ppay.client.rpc('payroll_period_issues', { p_period_id: periodId })
+    expect((issues.data as { code: string }[]).map((x) => x.code)).toEqual(expect.arrayContaining(['report_month', 'attendance']))
+    expect((await P.ppay.client.rpc('set_payroll_status', { p_period_id: periodId, p_status: 'reviewed' })).error?.message).toContain('ยังตรวจไม่ครบ')
+    expect((await P.ppay.client.rpc('set_company_report_month', { p_period_id: periodId, p_month: '2026-12-01', p_confirmed: true })).error).toBeNull()
+    const per = await P.ppay.client.from('pay_periods').select('company_report_month, statutory_sso_month, statutory_remit_due').eq('id', periodId).single()
+    expect(per.data).toEqual({ company_report_month: '2026-12-01', statutory_sso_month: null, statutory_remit_due: null })
+    // Attendance check is required data: mark it, keeping the same reviewed amounts.
+    const lines = (await P.ppay.client.from('payroll_lines').select('*').eq('period_id', periodId)).data!
+    for (const emp of [P.pemp.employeeId, P.pgrd.employeeId]) {
+      const r = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: emp, p_inputs: { days_worked: 13, attendance_checked: true },
+        p_lines: lines.filter((l) => l.employee_id === emp) })
+      expect(r.error).toBeNull()
+    }
+    expect((await P.ppay.client.rpc('payroll_period_issues', { p_period_id: periodId })).data).toEqual([])
     expect((await P.ppay.client.rpc('set_payroll_status', { p_period_id: periodId, p_status: 'reviewed' })).error).toBeNull()
     const close = await P.ppay.client.rpc('close_payroll_period', { p_period_id: periodId })
     expect(close.error).toBeNull()
     const drafts = await P.ppay.client.from('payslip_drafts').select('employee_id, net_pay, note').eq('period_id', periodId)
     expect(drafts.data!.find((d) => d.employee_id === P.pemp.employeeId)!.net_pay).toBe(13900)
     expect(drafts.data!.find((d) => d.employee_id === P.pgrd.employeeId)!.note).toContain('รอตรวจสูตรเฉพาะ รปภ.')
+    // Filing report is blocked until the accountant confirms the statutory month.
+    expect((await P.ppay.client.rpc('confirm_sso_filing', { p_month: '2026-12-01', p_note: 'ส่งบัญชีแล้ว' })).error?.message).toContain('ยังไม่ยืนยันเดือนนำส่ง')
     // Employees still see nothing until publish (PR #6 flow).
     expect((await P.pemp.client.from('payslips').select('id').eq('period_id', periodId)).data).toEqual([])
 
     expect((await P.ppay.client.from('loan_status').select('balance').eq('id', loanId).single()).data!.balance).toBe(3000)
-    const pay = await P.ppay.client.rpc('confirm_payroll_payment', { p_period_id: periodId, p_employee_id: P.pemp.employeeId, p_paid_amount: 13900, p_method: 'transfer', p_reference: 'T1', p_paid_on: '2026-12-01' })
+    const pay = await P.ppay.client.rpc('confirm_payroll_payment', { p_period_id: periodId, p_employee_id: P.pemp.employeeId, p_paid_amount: 13900, p_method: 'transfer', p_reference: 'T1', p_paid_on: '2026-12-16' })
     expect(pay.error).toBeNull()
     expect((await P.ppay.client.from('loan_status').select('balance').eq('id', loanId).single()).data!.balance).toBe(2000)
     const again = await P.ppay.client.rpc('confirm_payroll_payment', { p_period_id: periodId, p_employee_id: P.pemp.employeeId, p_paid_amount: 13900, p_method: 'transfer', p_reference: 'T1', p_paid_on: '2026-12-01' })

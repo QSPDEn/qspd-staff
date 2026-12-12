@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { loadReports, type FundRemittance } from '../../../lib/payroll/api'
 import { fmtBaht, toSatang } from '../../../lib/payroll/money'
-import { ssoForPeriod, ssoReportDue, ssoRemitDue } from '../../../lib/payroll/sso'
+import { ssoForPeriod, ssoReportDue, filingBlockers } from '../../../lib/payroll/sso'
 import { fundRemitDue } from '../../../lib/payroll/fund'
 import { supabase } from '../../../lib/supabase'
 import { errorText } from '../../../lib/text'
@@ -17,11 +17,14 @@ function lastMonth(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
-export function ReportsTab({ base }: { base: Base }) {
+export function ReportsTab({ base, reloadBase }: { base: Base; reloadBase?: () => Promise<void> }) {
   const [month, setMonth] = useState(lastMonth())
   const [data, setData] = useState<Data | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [rem, setRem] = useState({ remitted_on: '', reference: '', note: '' })
+  const [stat, setStat] = useState<Record<string, { month: string; note: string }>>({})
+  const [filingNote, setFilingNote] = useState('')
+  const [busy, setBusy] = useState(false)
   const m = month + '-01'
   const people = new Map(base.people.map((p) => [p.id, p]))
 
@@ -30,6 +33,13 @@ export function ReportsTab({ base }: { base: Base }) {
   }, [m])
   useEffect(() => { void load() }, [load])
   if (!data) return <p className="muted">กำลังโหลด…</p>
+  const run = async (label: string, f: () => PromiseLike<{ error: unknown }>) => {
+    setBusy(true); setMsg(null)
+    try { const r = await f(); if (r.error) throw r.error; setMsg({ ok: true, text: label }); await reloadBase?.(); await load() }
+    catch (e) { setMsg({ ok: false, text: errorText(e) }) } finally { setBusy(false) }
+  }
+  const monthPeriods = base.periods.filter((p) => p.company_report_month === m).sort((a, c) => a.start_date.localeCompare(c.start_date))
+  const blockers = filingBlockers(monthPeriods)
 
   // SSO: pivot period 1 / period 2 per employee
   const emps = [...new Set(data.sso.map((r) => r.employee_id))].sort((a, c) => (people.get(a)?.employee_code ?? '').localeCompare(people.get(c)?.employee_code ?? ''))
@@ -48,8 +58,42 @@ export function ReportsTab({ base }: { base: Base }) {
       </section>
 
       <section className="card wide">
-        <h2>ประกันสังคม เดือน {month}</h2>
-        <p className="small">รอบบริษัท: งวด 1 = 26 เดือนก่อน–10 · งวด 2 = 11–25 · ส่งบัญชีภายใน <b>{dateText(ssoReportDue(m))}</b> (กำหนดภายในบริษัท) · ครบกำหนดนำส่ง สปส. {dateText(ssoRemitDue(m))}</p>
+        <h2>ประกันสังคม เดือนรายงานบริษัท {month}</h2>
+        <p className="small">เดือนรายงานบริษัท (company_report_month): งวด 1 = 26 เดือนก่อน–10 · งวด 2 = 11–25 · ส่งบัญชีภายใน <b>{dateText(ssoReportDue(m))}</b> (กำหนดภายในบริษัท)</p>
+        <p className="small">เดือนนำส่งตามกฎหมาย (statutory_sso_month) แยกเก็บรายงวด <b>ไม่ตั้งตามเดือนบริษัทอัตโนมัติ</b> ต้องให้บัญชียืนยันทีละงวด วันครบกำหนดนำส่ง สปส. คิดจากเดือนนำส่งที่ยืนยันแล้วเท่านั้น</p>
+        <table className="small">
+          <thead><tr><th>งวด</th><th>รอบทำงาน</th><th>วันจ่าย</th><th>สถานะงวด</th><th>เดือนนำส่งตามกฎหมาย</th><th>ครบกำหนดนำส่ง สปส.</th><th>บัญชียืนยัน</th></tr></thead>
+          <tbody>{monthPeriods.map((p) => {
+            const f = stat[p.id] ?? { month: (p.statutory_sso_month ?? p.pay_date ?? p.end_date).slice(0, 7), note: '' }
+            return (
+              <tr key={p.id}><td>{p.name}</td><td>{dateText(p.start_date)} – {dateText(p.end_date)}</td><td>{p.pay_date ? dateText(p.pay_date) : '—'}</td>
+                <td>{p.payroll_status}</td>
+                <td>{p.statutory_sso_month ? <b>{p.statutory_sso_month.slice(0, 7)}</b> : <span className="error">ยังไม่ยืนยัน</span>}</td>
+                <td>{p.statutory_remit_due ? dateText(p.statutory_remit_due) : '—'}</td>
+                <td>{p.statutory_sso_month ? <span className="small">{p.statutory_sso_note}</span> : data.filing ? '—' : (
+                  <span className="row">
+                    <input type="month" value={f.month} onChange={(e) => setStat({ ...stat, [p.id]: { ...f, month: e.target.value } })} />
+                    <input placeholder="บัญชียืนยันอย่างไร (ผู้ยืนยัน วันที่ อ้างอิง)" value={f.note} onChange={(e) => setStat({ ...stat, [p.id]: { ...f, note: e.target.value } })} />
+                    <button className="secondary" disabled={busy || f.note.trim().length < 5} onClick={() => run('บันทึกเดือนนำส่งที่บัญชียืนยันแล้ว',
+                      () => supabase.rpc('set_statutory_sso_month', { p_period_id: p.id, p_month: f.month + '-01', p_note: f.note }))}>บันทึก</button>
+                  </span>)}</td></tr>)
+          })}</tbody>
+        </table>
+        <h3>ยืนยันรายงานนำส่ง</h3>
+        {data.filing ? (
+          <p className="ok small">ยืนยันแล้ว {dateText(data.filing.confirmed_at.slice(0, 10))} · เดือนนำส่ง {data.filing.statutory_months.map((x) => x.slice(0, 7)).join(', ')} · {data.filing.note}</p>
+        ) : (
+          <>
+            {blockers.length > 0 && (
+              <div className="error small"><b>ยืนยันรายงานนำส่งไม่ได้</b><ul>{blockers.map((x) => <li key={x}>{x}</li>)}</ul></div>
+            )}
+            <div className="row small">
+              <input placeholder="หมายเหตุการยืนยัน" value={filingNote} onChange={(e) => setFilingNote(e.target.value)} />
+              <button className="primary" disabled={busy || blockers.length > 0 || filingNote.trim().length < 5}
+                onClick={() => run('ยืนยันรายงานนำส่งแล้ว', () => supabase.rpc('confirm_sso_filing', { p_month: m, p_note: filingNote }))}>ยืนยันรายงานนำส่ง</button>
+            </div>
+          </>
+        )}
         {open.length > 0 && <p className="warn small">ยังมีงวดที่ยังไม่ปิด: {[...new Set(open.map((r) => r.period_name))].join(', ')} (ยอดยังเปลี่ยนได้)</p>}
         <table className="small">
           <thead><tr><th>รหัส</th><th>ชื่อ</th><th className="num">ฐานงวด 1</th><th className="num">หักงวด 1</th><th className="num">ฐานงวด 2</th><th className="num">หักงวด 2</th><th className="num">ฐานรวมเดือน</th><th className="num">หักรวมเดือน</th><th className="num">ยอดที่ควรเป็น</th><th>ตรวจ</th></tr></thead>

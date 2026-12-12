@@ -140,3 +140,28 @@ export function evaluateRounds(fromRound: string, count: number, person: Person,
 export const RESULT_LABEL: Record<RoundResult, string> = {
   pass: 'ผ่าน', fail: 'ไม่ผ่าน (ขาดงาน)', pending: 'รอตรวจสิทธิ', needs_decision: 'รอยืนยันสิทธิ',
 }
+
+const TH_MONTH = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.']
+/** Short Thai date with Buddhist year, e.g. 2026-12-01 -> "1 ธ.ค. 2569" (same format as staff.th_date). */
+export function thDate(iso: string): string {
+  return `${Number(iso.slice(8, 10))} ${TH_MONTH[Number(iso.slice(5, 7)) - 1]} ${Number(iso.slice(0, 4)) + 543}`
+}
+
+type PayingPeriod = { name: string; end_date: string; pay_date: string | null }
+export type DiligencePay = { date: string; actual: boolean; periodName: string | null }
+/**
+ * Actual pay date of a round: the pay date of the period ending on the 25th of the round month
+ * (e.g. 26 Oct–25 Nov paid 1 Dec; moves earlier if HR set an earlier pay date for a holiday).
+ * Falls back to the planned 1st of next month while that period does not exist yet.
+ */
+export function diligencePayDate(round: string, periods: PayingPeriod[]): DiligencePay {
+  const r = roundDates(round)
+  const p = periods.find((x) => x.end_date === r.p2To)
+  return p?.pay_date ? { date: p.pay_date, actual: true, periodName: p.name } : { date: r.payDate, actual: false, periodName: p?.name ?? null }
+}
+
+/** Slip note for a paid round; must match close_payroll_period's note. */
+export function diligenceSlipNote(round: string, payDate: string): string {
+  const r = roundDates(round)
+  return `เบี้ยขยันรอบ ${thDate(r.p1From)}–${thDate(r.p2To)} จ่าย ${thDate(payDate)}`
+}

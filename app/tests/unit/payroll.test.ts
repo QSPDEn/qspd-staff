@@ -3,7 +3,8 @@ import {
   DEFAULT_TIERS, evaluateRound, evaluateRounds, hourlyRate, monthlyHalf, nextRound, overtimePay, perDayWorked,
   roundDates, roundPaidBy, roundS46, ssoForPeriod, companySsoMonth, ssoReportDue, ssoRemitDue, payDateMonth, suggestLines,
   suggestSso, suggestFund, toSatang, totals, leaveHoursInDay, unpaidLeaveHours, unpaidLeaveDeduction, w2Salary, w2Exclusions,
-  fundRateOn, fundRemitDue, fundDeductionMonth, fundForPayment, type DayStatus, type PayItem, type Person,
+  fundRateOn, fundRemitDue, fundDeductionMonth, fundForPayment, filingBlockers, statutoryRemitDue,
+  diligencePayDate, diligenceSlipNote, thDate, manualReviewMissing, type DayStatus, type PayItem, type Person,
 } from '../../src/lib/payroll'
 import { buildRows, guessMapping, normalizeDate } from '../../src/lib/payroll/legacy'
 
@@ -301,5 +302,49 @@ describe('worksheet uses W2 only when policy has started and no exclusion applie
   it('mid-period starter gets no formula line', () => {
     const l = suggestLines(prof, rate, inp, { formulas: { W2: 'enabled' }, normalHours: 8, period, person: { ...person, hiredOn: '2026-11-15' }, w2From: '2026-11-01' })
     expect(l[0]).toMatchObject({ formula_code: null, amount: 0, canCalc: false })
+  })
+})
+
+describe('company reporting month vs statutory SSO month', () => {
+  const p = (name: string, statutory: string | null, status = 'closed') => ({ name, statutory_sso_month: statutory, payroll_status: status })
+  it('statutory remit due only from a confirmed statutory month', () => {
+    expect(statutoryRemitDue(null)).toBeNull()
+    expect(statutoryRemitDue('2026-12-01')).toBe('2027-01-15')
+  })
+  it('filing is blocked while any period lacks the accountant-confirmed statutory month', () => {
+    expect(filingBlockers([p('WEEK1', null), p('WEEK2', '2026-12-01')])).toEqual(['WEEK1: บัญชียังไม่ยืนยันเดือนนำส่งตามกฎหมาย'])
+    expect(filingBlockers([p('WEEK1', '2026-11-01', 'draft'), p('WEEK2', '2026-12-01')])).toEqual(['WEEK1: ยังไม่ปิดงวด'])
+    expect(filingBlockers([])).toHaveLength(1)
+  })
+  it('filing allowed when every period is closed and confirmed, months may differ', () => {
+    expect(filingBlockers([p('WEEK1', '2026-11-01'), p('WEEK2', '2026-12-01', 'paid')])).toEqual([])
+  })
+})
+
+describe('diligence actual pay date', () => {
+  it('round 26 Oct-25 Nov is paid with the period ending 25 Nov (1 Dec)', () => {
+    const periods = [{ name: 'WEEK2 11-25 พ.ย.', end_date: '2026-11-25', pay_date: '2026-12-01' }]
+    expect(diligencePayDate('2026-11-01', periods)).toEqual({ date: '2026-12-01', actual: true, periodName: 'WEEK2 11-25 พ.ย.' })
+    expect(roundDates('2026-11-01').p1From).toBe('2026-10-26')
+  })
+  it('uses the real pay date when HR moved it earlier', () => {
+    expect(diligencePayDate('2027-07-01', [{ name: 'W2', end_date: '2027-07-25', pay_date: '2027-07-31' }]).date).toBe('2027-07-31')
+  })
+  it('falls back to the planned 1st of next month (crosses year)', () => {
+    expect(diligencePayDate('2026-12-01', [])).toEqual({ date: '2027-01-01', actual: false, periodName: null })
+  })
+  it('slip note matches the database note', () => {
+    expect(thDate('2026-12-01')).toBe('1 ธ.ค. 2569')
+    expect(diligenceSlipNote('2026-11-01', '2026-12-01')).toBe('เบี้ยขยันรอบ 26 ต.ค. 2569–25 พ.ย. 2569 จ่าย 1 ธ.ค. 2569')
+    expect(diligenceSlipNote('2027-01-01', '2027-02-01')).toBe('เบี้ยขยันรอบ 26 ธ.ค. 2569–25 ม.ค. 2570 จ่าย 1 ก.พ. 2570')
+  })
+})
+
+describe('manual verified amounts', () => {
+  it('needs reason and evidence; calc/register lines do not', () => {
+    expect(manualReviewMissing({ source: 'manual', review_reason: '', evidence_ref: '' })).toBe(true)
+    expect(manualReviewMissing({ source: 'manual', review_reason: 'ตรวจกับใบลงเวลา', evidence_ref: '' })).toBe(true)
+    expect(manualReviewMissing({ source: 'manual', review_reason: 'ตรวจกับใบลงเวลา', evidence_ref: 'TS-11' })).toBe(false)
+    expect(manualReviewMissing({ source: 'calc', review_reason: null, evidence_ref: null })).toBe(false)
   })
 })

@@ -4,7 +4,11 @@ import type { FormulaStatus, PayItem, Profile, Rate } from './worksheet'
 
 export type Period = {
   id: string; name: string; start_date: string; end_date: string; pay_date: string | null; status: 'draft' | 'published'
-  sso_month: string | null; sso_month_confirmed: boolean; sso_report_due: string | null; sso_remit_due: string | null; payroll_status: 'draft' | 'reviewed' | 'closed' | 'paid'
+  payroll_status: 'draft' | 'reviewed' | 'closed' | 'paid'
+  /** Company reporting month (26 prev–10 + 11–25 cycle) and the internal deadline to send it to the accountant. */
+  company_report_month: string | null; company_report_month_confirmed: boolean; company_report_due: string | null
+  /** Statutory SSO filing month: empty until the accountant confirms it (never copied from the company month). */
+  statutory_sso_month: string | null; statutory_sso_note: string | null; statutory_confirmed_at: string | null; statutory_remit_due: string | null
 }
 export type PayPerson = { id: string; employee_code: string; full_name: string; department: string | null; active: boolean; hired_on: string | null; left_on: string | null }
 export type ProfileRow = Profile & {
@@ -24,6 +28,18 @@ export type InputRow = {
 export type LineRow = {
   id: string; employee_id: string; item_code: string; source: 'calc' | 'manual' | 'register'; formula_code: string | null
   quantity: number | null; rate: number | null; amount: number; register_id: string | null; note: string | null
+  /** Suggested figure kept apart from the approved amount; review stamp required for every manual line. */
+  suggested_amount: number | null; suggested_formula: string | null
+  review_reason: string | null; evidence_ref: string | null; reviewed_by: string | null; reviewed_at: string | null
+}
+export type PeriodIssue = { sort: number; code: string; employee_code: string | null; message: string }
+export type SsoFiling = { id: string; company_report_month: string; statutory_months: string[]; note: string; confirmed_by: string | null; confirmed_at: string }
+
+/** Open items of a period; the period may only be marked reviewed when this is empty. */
+export async function loadIssues(periodId: string): Promise<PeriodIssue[]> {
+  const r = await supabase.rpc('payroll_period_issues', { p_period_id: periodId })
+  if (r.error) throw r.error
+  return (r.data ?? []) as PeriodIssue[]
 }
 export type Payment = {
   id: string; period_id: string; employee_id: string; net_due: number; paid_amount: number; difference: number
@@ -117,7 +133,7 @@ export async function loadDiligence(roundMonth?: string) {
 /** PostgREST returns numeric as string; turn numeric-looking fields into numbers. */
 const NUMERIC = new Set(['monthly_salary', 'daily_wage', 'allowance_per_day', 'skill_per_day', 'dirty_amount', 'position_amount',
   'safety_amount', 'extras_total_w', 'days_worked', 'paid_holiday_days', 'paid_leave_days', 'unpaid_days', 'ot_hours',
-  'holiday_work_hours', 'holiday_ot_hours', 'unpaid_leave_hours', 'sso_base', 'fund_base', 'fund_employee', 'fund_employer', 'employee_total', 'employer_total', 'quantity', 'rate', 'amount', 'net_due', 'paid_amount', 'difference', 'prev_base',
+  'holiday_work_hours', 'holiday_ot_hours', 'unpaid_leave_hours', 'sso_base', 'fund_base', 'fund_employee', 'fund_employer', 'employee_total', 'employer_total', 'quantity', 'rate', 'amount', 'suggested_amount', 'net_due', 'paid_amount', 'difference', 'prev_base',
   'prev_sso', 'income', 'sso', 'tax', 'fund_employee', 'principal', 'installment_amount', 'balance'])
 export function numify<T>(r: T): T {
   const o = { ...(r as Record<string, unknown>) }
@@ -139,7 +155,8 @@ export const FORMULA_STATUS: Record<FormulaStatus, string> = {
 }
 export const FLAG: Record<string, string> = { yes: 'ใช่', no: 'ไม่', pending: 'รอตรวจเงื่อนไข' }
 
-export type SsoReportRow = { sso_month: string; sso_report_due: string; sso_remit_due: string; employee_id: string; period_id: string
+export type SsoReportRow = { company_report_month: string; company_report_due: string; statutory_sso_month: string | null
+  statutory_remit_due: string | null; statutory_sso_note: string | null; employee_id: string; period_id: string
   period_name: string; start_date: string; end_date: string; pay_date: string | null; payroll_status: string; period_no: number | null
   sso_base: number; sso: number }
 export type FundReportRow = { deduction_month: string; remit_due: string; employee_id: string; period_id: string; period_name: string
@@ -149,16 +166,18 @@ export type FundRemittance = { id: string; deduction_month: string; due_date: st
 
 export async function loadReports(month: string) {
   const year = month.slice(0, 4)
-  const [sso, fund, fundYear, rem] = await Promise.all([
-    supabase.from('sso_period_report').select('*').eq('sso_month', month),
+  const [sso, fund, fundYear, rem, filing] = await Promise.all([
+    supabase.from('sso_period_report').select('*').eq('company_report_month', month),
     supabase.from('fund_period_report').select('*').eq('deduction_month', month),
     supabase.from('fund_period_report').select('employee_id, fund_employee, fund_employer, payroll_status').gte('deduction_month', `${year}-01-01`).lte('deduction_month', month),
     supabase.from('fund_remittances').select('*').order('deduction_month', { ascending: false }),
+    supabase.from('sso_filings').select('*').eq('company_report_month', month),
   ])
   return {
     sso: (must(sso) as SsoReportRow[]).map(numify),
     fund: (must(fund) as FundReportRow[]).map(numify),
     fundYear: (must(fundYear) as FundReportRow[]).map(numify),
     remittances: (must(rem) as FundRemittance[]).map(numify),
+    filing: ((must(filing) as SsoFiling[])[0]) ?? null,
   }
 }

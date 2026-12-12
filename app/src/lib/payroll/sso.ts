@@ -48,9 +48,10 @@ export function ssoForPeriod(i: SsoInput): SsoResult {
 }
 
 /**
- * Company rule (confirmed 12 Dec 2026): SSO month M = period 26 of M-1 .. 10 of M + period 11 .. 25 of M,
+ * Company REPORTING month (company_report_month), confirmed 12 Dec 2026: month M = period 26 of M-1 .. 10 of M + period 11 .. 25 of M,
  * i.e. the month in which the work period ends. The report goes to the accountant by the 5th of M+1
- * (internal deadline); the SSO remittance due date (15th of M+1) is stored separately.
+ * (internal deadline). The STATUTORY SSO month is a separate field that only the accountant's confirmation sets;
+ * it is never derived from this function.
  * Note (reported, not changed): SSA s.47 ties deduction to the wage payment, so the 11–25 period paid on the 1st
  * of M+1 would be a deduction of month M+1 under a pay-date reading. The company mapping is kept.
  */
@@ -66,3 +67,21 @@ const addMonthDay = (month: string, day: number) => {
 export const ssoReportDue = (ssoMonth: string) => addMonthDay(ssoMonth, 5)
 export const ssoRemitDue = (ssoMonth: string) => addMonthDay(ssoMonth, 15)
 export const payDateMonth = (payDate: string) => payDate.slice(0, 7) + '-01'
+
+/** Statutory remittance due date: 15th of the month after the CONFIRMED statutory month; null while unconfirmed. */
+export const statutoryRemitDue = (statutoryMonth: string | null) => statutoryMonth ? ssoRemitDue(statutoryMonth) : null
+
+type FilingPeriod = { name: string; statutory_sso_month: string | null; payroll_status: string }
+/**
+ * Reasons that block confirming the SSO filing report of a company month. A period without an
+ * accountant-confirmed statutory month blocks the confirmation (not just a warning).
+ */
+export function filingBlockers(periods: FilingPeriod[]): string[] {
+  if (periods.length === 0) return ['ไม่มีงวดในเดือนรายงานนี้']
+  const out: string[] = []
+  for (const p of periods) {
+    if (!p.statutory_sso_month) out.push(`${p.name}: บัญชียังไม่ยืนยันเดือนนำส่งตามกฎหมาย`)
+    if (p.payroll_status !== 'closed' && p.payroll_status !== 'paid') out.push(`${p.name}: ยังไม่ปิดงวด`)
+  }
+  return out
+}

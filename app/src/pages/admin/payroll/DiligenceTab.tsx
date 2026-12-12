@@ -1,7 +1,7 @@
 // เบี้ยขยัน: evaluation by round (two periods), streak, tier, amount, pay date, reasons, history and day statuses.
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { loadDiligence, type DiligenceResult } from '../../../lib/payroll/api'
-import { RESULT_LABEL, roundDates, type DayStatus } from '../../../lib/payroll/diligence'
+import { RESULT_LABEL, diligencePayDate, diligenceSlipNote, roundDates, type DayStatus } from '../../../lib/payroll/diligence'
 import { supabase } from '../../../lib/supabase'
 import { errorText } from '../../../lib/text'
 import { dateText } from '../../../lib/time'
@@ -29,6 +29,7 @@ export function DiligenceTab({ base }: { base: Base }) {
   const [form, setForm] = useState({ employee_id: '', from: '', to: '', status: 'absent' as DayStatus, leave_type: '', note: '' })
   const [ack, setAck] = useState('')
   const r = roundDates(round)
+  const pay = diligencePayDate(r.round, base.periods)
   const people = new Map(base.people.map((p) => [p.id, p]))
   const eligible = base.profiles.filter((p) => p.pay_group !== 'security_guard' && people.get(p.employee_id)?.active)
 
@@ -74,7 +75,9 @@ export function DiligenceTab({ base }: { base: Base }) {
       {msg && <p className={msg.ok ? 'ok card' : 'error card'}>{msg.text}</p>}
       <section className="card">
         <h2>เบี้ยขยันรอบ <input type="month" value={round} onChange={(e) => setRound(e.target.value)} /></h2>
-        <p className="small">งวดที่ 1: {dateText(r.p1From)} – {dateText(r.p1To)} · งวดที่ 2: {dateText(r.p2From)} – {dateText(r.p2To)} · จ่ายครั้งเดียวกับงวดที่จ่ายวันที่ {dateText(r.payDate)}</p>
+        <p className="small">งวดที่ 1: {dateText(r.p1From)} – {dateText(r.p1To)} · งวดที่ 2: {dateText(r.p2From)} – {dateText(r.p2To)} · รอบประเมินสิ้นสุด {dateText(r.p2To)}</p>
+        <p className="small"><b>วันจ่ายจริง: {dateText(pay.date)}</b> {pay.actual ? `(พร้อมงวด ${pay.periodName})` : '(กำหนดการ: ยังไม่ได้สร้างงวดที่สิ้นสุดวันที่ 25 ระบบจะใช้วันจ่ายของงวดนั้นเมื่อสร้างแล้ว)'}
+          · ข้อความในสลิป: “{diligenceSlipNote(r.round, pay.date)}”</p>
         <p className="muted small">ผ่าน = ไม่มีวันที่ HR ยืนยันว่าขาดงานทั้ง 2 งวด · ไม่มีสแกนไม่ถือว่าขาด · ข้อมูลยังไม่ครบ = “รอตรวจสิทธิ” ไม่ตัดและไม่รีเซ็ต · มาสายและประเภทลายังไม่ใช้ตัดสิทธิ · อัตรา {base.diligenceRule ?? '500 / 750 / 1,000'}</p>
         <button className="primary" disabled={busy} onClick={() => evaluate(eligible.map((p) => p.employee_id))}>ประเมินทุกคน</button>
       </section>
@@ -94,7 +97,7 @@ export function DiligenceTab({ base }: { base: Base }) {
                     <td className={x?.result === 'pass' ? 'ok' : x?.result === 'fail' ? 'error' : 'warn'}>{x ? RESULT_LABEL[x.result] : 'ยังไม่ประเมิน'}{x?.needs_review ? ' · ต้องตรวจ' : ''}</td>
                     <td>{x?.streak_after ?? '—'}{x?.streak_before !== null && x?.streak_before !== undefined ? ` (ก่อนหน้า ${x.streak_before})` : ''}</td>
                     <td className="num">{x?.amount !== null && x?.amount !== undefined ? Number(x.amount).toLocaleString('th-TH') : '—'}</td>
-                    <td>{dateText(r.payDate)}</td>
+                    <td>{dateText(pay.date)}{pay.actual ? '' : ' (กำหนด)'}</td>
                     <td><button className="link" onClick={() => setOpen(open === p.employee_id ? null : p.employee_id)}>เหตุผล</button>
                       <button className="link" disabled={busy} onClick={() => evaluate([p.employee_id])}>ประเมินใหม่</button></td>
                   </tr>
