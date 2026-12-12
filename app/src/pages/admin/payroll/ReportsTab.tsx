@@ -1,7 +1,7 @@
 // Monthly reports: SSO month (period 1 / period 2 / month total, checked against the month amount) and
 // welfare fund (period / month / year-to-date, employee vs employer, remittance status).
 import { useCallback, useEffect, useState } from 'react'
-import { loadReports, type FundRemittance } from '../../../lib/payroll/api'
+import { loadReports, PAYROLL_STATUS, type FundRemittance } from '../../../lib/payroll/api'
 import { fmtBaht, toSatang } from '../../../lib/payroll/money'
 import { ssoForPeriod, ssoReportDue, filingBlockers } from '../../../lib/payroll/sso'
 import { fundRemitDue } from '../../../lib/payroll/fund'
@@ -67,7 +67,7 @@ export function ReportsTab({ base, reloadBase }: { base: Base; reloadBase?: () =
             const f = stat[p.id] ?? { month: (p.statutory_sso_month ?? p.pay_date ?? p.end_date).slice(0, 7), note: '' }
             return (
               <tr key={p.id}><td>{p.name}</td><td>{dateText(p.start_date)} – {dateText(p.end_date)}</td><td>{p.pay_date ? dateText(p.pay_date) : '—'}</td>
-                <td>{p.payroll_status}</td>
+                <td>{PAYROLL_STATUS[p.payroll_status]}</td>
                 <td>{p.statutory_sso_month ? <b>{p.statutory_sso_month.slice(0, 7)}</b> : <span className="error">ยังไม่ยืนยัน</span>}</td>
                 <td>{p.statutory_remit_due ? dateText(p.statutory_remit_due) : '—'}</td>
                 <td>{p.statutory_sso_month ? <span className="small">{p.statutory_sso_note}</span> : data.filing ? '—' : (

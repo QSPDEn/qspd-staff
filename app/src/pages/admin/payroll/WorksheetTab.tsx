@@ -327,10 +327,10 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
           return (
             <Fragment key={i}>
               <tr>
-                <td>{itemMap.get(l.item_code)?.name} <span className="muted small">{l.source === 'calc' ? `สูตร ${l.formula_code}` : l.source === 'register' ? 'จากทะเบียน' : 'ยอดที่ตรวจแล้ว (กรอกเอง)'}</span></td>
-                <td><input inputMode="decimal" value={l.amount} disabled={!editable || l.source !== 'manual'} style={{ width: 100 }}
+                <td style={{ minWidth: 150 }}>{itemMap.get(l.item_code)?.name}<div className="muted small">{l.source === 'calc' ? `สูตร ${l.formula_code}` : l.source === 'register' ? 'จากทะเบียน' : 'ยอดอนุมัติ (กรอกเอง)'}</div></td>
+                <td><input inputMode="decimal" value={l.amount} disabled={!editable || l.source !== 'manual'} style={{ width: 90 }}
                   onChange={(e) => upd({ amount: e.target.value })} /></td>
-                <td><input placeholder="หมายเหตุ" value={l.note} disabled={!editable} onChange={(e) => upd({ note: e.target.value })} /></td>
+                <td><input placeholder="หมายเหตุ" style={{ width: '100%' }} value={l.note} disabled={!editable} onChange={(e) => upd({ note: e.target.value })} /></td>
                 <td><button className="link" disabled={!editable} onClick={() => setLines(lines.filter((_, j) => j !== i))}>ลบ</button></td>
               </tr>
               {l.source === 'manual' && (

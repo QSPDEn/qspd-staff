@@ -49,6 +49,8 @@ table { width: 100%; border-collapse: collapse; background: var(--card); font-si
 th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { background: #eef2f6; position: sticky; top: 44px; }
 .wide { overflow-x: auto; }
+/* inside a horizontal scroll box the sticky header is relative to the box: offset 0, or it covers the first row */
+.wide th { top: 0; }
 .thumb { padding: 0; border: 1px solid var(--line); border-radius: 8px; width: 48px; height: 48px; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; background: #eee; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; }
 .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: flex; align-items: center; justify-content: center; z-index: 20; }

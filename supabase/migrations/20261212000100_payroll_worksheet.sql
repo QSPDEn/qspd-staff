@@ -1108,18 +1108,19 @@ begin
     from (select distinct employee_id from staff.payroll_lines where period_id = p_period_id) x
     join staff.employees e on e.id = x.employee_id
     left join staff.payroll_inputs i on i.period_id = p_period_id and i.employee_id = x.employee_id
-    where not coalesce(i.attendance_checked, false);
+    where not coalesce(i.attendance_checked, false) order by e.employee_code;
   return query
     select 4, 'profile', e.employee_code, 'ยังไม่ยืนยันวิธีหักประกันสังคม/ภาษีรายบุคคล'
     from (select distinct employee_id from staff.payroll_lines where period_id = p_period_id) x
     join staff.employees e on e.id = x.employee_id
     join staff.payroll_profiles pr on pr.employee_id = x.employee_id
-    where pr.sso_mode = 'unconfirmed' or pr.tax_mode = 'unconfirmed';
+    where pr.sso_mode = 'unconfirmed' or pr.tax_mode = 'unconfirmed' order by e.employee_code;
   return query
     select 5, 'diligence_stale', e.employee_code, 'ผลเบี้ยขยันถูกแก้หรือรอตรวจ ต้องดึงผลล่าสุดใหม่'
     from staff.payroll_lines l join staff.diligence_results r on r.id = l.register_id
     join staff.employees e on e.id = l.employee_id
-    where l.period_id = p_period_id and l.item_code = 'DILIGENCE' and (r.status <> 'current' or r.needs_review);
+    where l.period_id = p_period_id and l.item_code = 'DILIGENCE' and (r.status <> 'current' or r.needs_review)
+    order by e.employee_code;
   -- Diligence is decided in the period ending on the 25th: every eligible person needs a settled result.
   if extract(day from v.end_date) = 25 then
     return query
@@ -1132,13 +1133,14 @@ begin
       join staff.payroll_profiles pr on pr.employee_id = x.employee_id and pr.diligence_mode = 'eligible'
       left join staff.diligence_results r on r.employee_id = x.employee_id and r.status = 'current'
         and r.round_month = date_trunc('month', v.end_date)::date
-      where r.id is null or r.result in ('pending', 'needs_decision') or r.needs_review;
+      where r.id is null or r.result in ('pending', 'needs_decision') or r.needs_review order by e.employee_code;
   end if;
   return query
     select 7, 'manual_review', e.employee_code, it.name || ': ยอดกรอกเองไม่มีผู้ตรวจ/หลักฐาน'
     from staff.payroll_lines l join staff.pay_items it on it.code = l.item_code
     join staff.employees e on e.id = l.employee_id
-    where l.period_id = p_period_id and l.source = 'manual' and (l.reviewed_at is null or l.evidence_ref is null);
+    where l.period_id = p_period_id and l.source = 'manual' and (l.reviewed_at is null or l.evidence_ref is null)
+    order by e.employee_code;
 end
 $$;
 
