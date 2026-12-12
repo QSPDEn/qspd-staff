@@ -55,7 +55,7 @@ describe.skipIf(!url || !serviceKey)('payroll worksheet', () => {
   it('payroll sets up profiles, rates and a loan with consent', async () => {
     const pr = await P.ppay.client.from('payroll_profiles').insert([
       { employee_id: P.pemp.employeeId, pay_group: 'general', pay_basis: 'monthly', sso_mode: 'deduct', tax_mode: 'manual', diligence_mode: 'eligible' },
-      { employee_id: P.pgrd.employeeId, pay_group: 'security_guard', pay_basis: 'manual', sso_mode: 'none', tax_mode: 'none' },
+      { employee_id: P.pgrd.employeeId, pay_group: 'security_guard', pay_basis: 'manual', sso_mode: 'none', tax_mode: 'none', diligence_mode: 'unconfirmed' },   // bulk insert: same keys in every row
     ])
     expect(pr.error).toBeNull()
     expect((await P.ppay.client.from('payroll_profiles').update({ diligence_mode: 'eligible' }).eq('employee_id', P.pgrd.employeeId)).error).not.toBeNull()

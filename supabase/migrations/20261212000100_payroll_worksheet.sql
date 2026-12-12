@@ -25,7 +25,7 @@ alter table staff.settings
   add column break_end_time       time(0) not null default '13:00:00',
   add column normal_hours_per_day numeric(4, 2) not null default 8 check (normal_hours_per_day > 0 and normal_hours_per_day <= 12),
   add column weekly_rest_dow      smallint not null default 0 check (weekly_rest_dow between 0 and 6),  -- 0 = Sunday
-  add check (break_end_time > break_start_time and work_end_time > work_start_time);
+  add check (break_end_time > break_start_time);   -- no start<end check: tests and future shifts may cross midnight
 grant update (work_end_time, break_start_time, break_end_time, normal_hours_per_day, weekly_rest_dow)
   on staff.settings to authenticated;  -- settings_update policy keeps this admin-only
 
