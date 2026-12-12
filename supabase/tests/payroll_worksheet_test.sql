@@ -55,11 +55,11 @@ from ids, unnest(array[e1, e2, e3]) e;
 insert into staff.payroll_profiles (employee_id, pay_group, pay_basis, sso_mode, tax_mode)
 select g1, 'security_guard', 'manual', 'none', 'none' from ids;
 select pg_temp.expect_error($$update staff.payroll_profiles set diligence_mode = 'eligible'
-  where pay_group = 'security_guard'$$, 'check constraint');
+  where employee_id = (select g1 from ids)$$, 'check constraint');
 insert into staff.pay_rates (employee_id, effective_from, monthly_salary, allowance_per_day, skill_per_day, extras_total_w, source)
-select employee_id, '2026-01-01', 30000, 50, 20, 70, 'ฐานเงินเดือน 2569' from staff.payroll_profiles where pay_basis = 'monthly';
+select e1, '2026-01-01', 30000, 50, 20, 70, 'ฐานเงินเดือน 2569' from ids;
 select pg_temp.expect_error($$insert into staff.pay_rates (employee_id, effective_from, daily_wage, allowance_per_day, extras_total_w)
-  select employee_id, '2026-01-01', 400, 50, 99 from staff.payroll_profiles where pay_basis = 'daily' limit 1$$, 'check constraint');
+  select e2, '2026-01-01', 400, 50, 99 from ids$$, 'check constraint');
 
 insert into staff.pay_periods (name, period_type, start_date, end_date, pay_date)
 values ('WEEK2 11-25 พ.ย. 2569', 'custom', '2026-11-11', '2026-11-25', '2026-12-01'),
@@ -185,7 +185,7 @@ select pg_temp.expect_error(format($$select staff.confirm_payroll_payment(%L, %L
 select pg_temp.expect_error(format($$select staff.set_payroll_status(%L, 'draft', 'แก้ยอดผิด')$$, (select p2 from ids)), 'ยืนยันจ่ายแล้ว');
 select staff.reverse_payroll_payment((select id from staff.payroll_payments where period_id = (select p2 from ids)), 'โอนผิดบัญชี');
 select pg_temp.eq(staff.debt_balance('loan', (select id from staff.loans where contract_no = 'L-001')), 3000::numeric, 'reversal restores balance');
-select pg_temp.eq((select count(*) from staff.debt_ledger where entry = 'reversal')::int, 1, 'reversal entry, history kept');
+select pg_temp.eq((select count(*) from staff.debt_ledger where entry = 'reversal' and employee_id = (select e1 from ids))::int, 1, 'reversal entry, history kept');
 select staff.confirm_payroll_payment((select p2 from ids), (select e1 from ids), 14650, 'transfer', 'KBANK-2', '2026-12-01');
 select staff.confirm_payroll_payment((select p2 from ids), (select g1 from ids), 7500, 'cash', null, '2026-12-01');
 select pg_temp.eq((select payroll_status from staff.pay_periods where id = (select p2 from ids)), 'paid', 'period paid when all paid');
