@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_TIERS, evaluateRound, evaluateRounds, hourlyRate, monthlyHalf, nextRound, overtimePay, perDayWorked,
-  roundDates, roundPaidBy, roundS46, ssoForPeriod, ssoMonthOptions, suggestLines, suggestSso, toSatang, totals,
-  w2Proposal, type DayStatus, type PayItem, type Person,
+  roundDates, roundPaidBy, roundS46, ssoForPeriod, companySsoMonth, ssoReportDue, ssoRemitDue, payDateMonth, suggestLines,
+  suggestSso, suggestFund, toSatang, totals, leaveHoursInDay, unpaidLeaveHours, unpaidLeaveDeduction, w2Salary, w2Exclusions,
+  fundRateOn, fundRemitDue, fundDeductionMonth, fundForPayment, type DayStatus, type PayItem, type Person,
 } from '../../src/lib/payroll'
 import { buildRows, guessMapping, normalizeDate } from '../../src/lib/payroll/legacy'
 
@@ -104,11 +105,38 @@ describe('money and wage formulas', () => {
     expect(monthlyHalf(15001)).toBe(750050)
     expect(perDayWorked(65, 13)).toBe(84500)
   })
-  it('W2 proposal (not enabled): half − monthly ÷ 30 × days not payable', () => {
-    expect(w2Proposal(30000, 0)).toBe(1500000)       // full period, 15 or 16 days
-    expect(w2Proposal(30000, 2)).toBe(1300000)       // 2 unpaid days
-    expect(w2Proposal(30000, 6)).toBe(900000)        // started on day 7 of the period
-    expect(w2Proposal(30000, 20)).toBe(0)            // never negative
+})
+
+describe('W2: unpaid leave of monthly staff (policy, off for real money until it has a start date)', () => {
+  it('salary 15,000: 7,500 per period; 1 full day -> 7,000; 4 hours -> minus 250', () => {
+    expect(w2Salary(15000, 0)).toBe(750000)
+    expect(w2Salary(15000, 8)).toBe(700000)
+    expect(unpaidLeaveDeduction(15000, 4)).toBe(25000)
+    expect(w2Salary(15000, 4)).toBe(725000)
+  })
+  it('leave in real hours: morning 3.5 h, afternoon 4.5 h, full day 8 h, break never counted', () => {
+    expect(leaveHoursInDay([['08:30', '12:00']])).toBe(3.5)
+    expect(leaveHoursInDay([['13:00', '17:30']])).toBe(4.5)
+    expect(leaveHoursInDay([['08:30', '17:30']])).toBe(8)
+    expect(leaveHoursInDay([['11:00', '14:00']])).toBe(2)     // 11-12 + 13-14, lunch excluded
+    expect(leaveHoursInDay([['07:00', '08:30']])).toBe(0)     // outside work time
+  })
+  it('no double counting of overlapping or repeated entries', () => {
+    expect(leaveHoursInDay([['08:30', '12:00'], ['10:00', '12:00']])).toBe(3.5)
+    expect(unpaidLeaveHours([{ date: '2026-11-12', ranges: [['08:30', '12:00']] }, { date: '2026-11-12', ranges: [['08:30', '12:00']] }], () => true)).toBe(3.5)
+  })
+  it('a holiday or rest day between leave days is not deducted', () => {
+    const entries = ['2026-11-14', '2026-11-15', '2026-11-16'].map((date) => ({ date, ranges: [['08:30', '17:30']] as [string, string][] }))
+    const sunday = (d: string) => new Date(d + 'T00:00:00Z').getUTCDay() !== 0
+    expect(unpaidLeaveHours(entries, sunday)).toBe(16)    // Sat + Mon; Sunday 15 Nov skipped
+  })
+  it('join / leave / salary change / whole-period leave are excluded (W4, manual for now)', () => {
+    const base = { periodStart: '2026-11-11', periodEnd: '2026-11-25', unpaidHours: 0, periodWorkHours: 104 }
+    expect(w2Exclusions(base)).toEqual([])
+    expect(w2Exclusions({ ...base, hiredOn: '2026-11-15' })).toEqual(['เข้างานกลางงวด'])
+    expect(w2Exclusions({ ...base, leftOn: '2026-11-20' })).toEqual(['ลาออกกลางงวด'])
+    expect(w2Exclusions({ ...base, rateChangedInPeriod: true })).toEqual(['เปลี่ยนเงินเดือนกลางงวด'])
+    expect(w2Exclusions({ ...base, unpaidHours: 104 })).toEqual(['ลาไม่รับค่าจ้างทั้งงวด/ทั้งเดือน'])
   })
 })
 
@@ -147,9 +175,28 @@ describe('social security', () => {
     expect(ssoForPeriod({ month: '2029-01-01', thisPeriodBase: toSatang(40000), prevBase: 0, prevDeducted: 0 }).monthTotal).toBe(100000)
     expect(ssoForPeriod({ month: '2032-01-01', thisPeriodBase: toSatang(40000), prevBase: 0, prevDeducted: 0 }).monthTotal).toBe(115000)
   })
-  it('SSO month options: pay-date month vs cut-off month shown side by side', () => {
-    expect(ssoMonthOptions('2026-11-25', '2026-12-01')).toEqual({ byPayDate: '2026-12-01', byCutoff: '2026-11-01' })
-    expect(ssoMonthOptions('2026-11-10', '2026-11-16')).toEqual({ byPayDate: '2026-11-01', byCutoff: '2026-11-01' })
+  it('company SSO month: 26 Oct-10 Nov + 11-25 Nov = November; report by 5 Dec; remit due 15 Dec', () => {
+    expect(companySsoMonth('2026-11-10')).toBe('2026-11-01')
+    expect(companySsoMonth('2026-11-25')).toBe('2026-11-01')
+    expect(ssoReportDue('2026-11-01')).toBe('2026-12-05')
+    expect(ssoRemitDue('2026-11-01')).toBe('2026-12-15')
+    expect(payDateMonth('2026-12-01')).toBe('2026-12-01')   // differs from the SSO month: shown as a note, not changed
+  })
+  it('crosses a year: 26 Dec-10 Jan = January; December report due 5 Jan', () => {
+    expect(companySsoMonth('2027-01-10')).toBe('2027-01-01')
+    expect(ssoReportDue('2026-12-01')).toBe('2027-01-05')
+    expect(ssoRemitDue('2026-12-01')).toBe('2027-01-15')
+  })
+  it('month accumulation over two periods with rounding, never above the ceiling, no double deduction', () => {
+    // period 1: base 6,250.30 -> 312.515 -> 313 (s.46)
+    const p1 = ssoForPeriod({ month: '2026-11-01', thisPeriodBase: toSatang(6250.3), prevBase: 0, prevDeducted: 0 })
+    expect(p1.thisPeriod).toBe(31300)
+    // period 2: month base 12,500.50 -> 625.025 -> 625; deduct 625 - 313 = 312
+    const p2 = ssoForPeriod({ month: '2026-11-01', thisPeriodBase: toSatang(6250.2), prevBase: toSatang(6250.3), prevDeducted: p1.thisPeriod })
+    expect(p2).toMatchObject({ monthTotal: 62500, thisPeriod: 31200 })
+    // re-running period 2 after it was saved (its own amount already counted) adds nothing
+    const again = ssoForPeriod({ month: '2026-11-01', thisPeriodBase: 0, prevBase: toSatang(12500.5), prevDeducted: 62500 })
+    expect(again.thisPeriod).toBe(0)
   })
 })
 
@@ -159,7 +206,7 @@ describe('worksheet suggestions', () => {
   const ctx = { formulas: { ...formulas }, normalHours: 8, sso: { month: '2026-11-01', prevBase: 0, prevDeducted: 0 } }
   const prof = { pay_group: 'general', pay_basis: 'monthly', holiday_pay_entitled: true, sso_mode: 'deduct' } as const
   const rate = { monthly_salary: 30000, daily_wage: null, allowance_per_day: 50, skill_per_day: 20 }
-  const inputs = { days_worked: 13, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, ot_hours: 4, holiday_work_hours: 0, holiday_ot_hours: 2 }
+  const inputs = { days_worked: 13, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, unpaid_leave_hours: 0, ot_hours: 4, holiday_work_hours: 0, holiday_ot_hours: 2 }
 
   it('enabled formulas can be saved as calc; others are suggestions only', () => {
     const l = suggestLines(prof, rate, inputs, ctx)
@@ -206,5 +253,53 @@ describe('legacy import mapping', () => {
     const r = buildRows('payroll_history', t, guessMapping('payroll_history', t[0] as string[]))
     expect(r.rows).toEqual([{ row: 2, employee_code: 'E01', start_date: '2026-10-26', net_pay: '5700' }, { row: 4, employee_code: 'E02', start_date: '2026-10-26', net_pay: '1,000' }])
     expect(r.missing).toEqual(['วันสิ้นสุดงวด', 'วันที่จ่าย', 'รวมรายได้'])
+  })
+})
+
+describe('welfare fund (off for real money)', () => {
+  it('0.25% each side from 1 Jan 2027 to 31 Dec 2031, 0.50% from 1 Jan 2032; nothing before 2027', () => {
+    expect(fundRateOn('2026-12-31')).toBeNull()
+    expect(fundRateOn('2027-01-01')).toMatchObject({ employee: 0.0025, employer: 0.0025 })
+    expect(fundRateOn('2031-12-31')).toMatchObject({ employee: 0.0025 })
+    expect(fundRateOn('2031-10-01')).toMatchObject({ employee: 0.0025 })   // not 1 Oct 2031
+    expect(fundRateOn('2032-01-01')).toMatchObject({ employee: 0.005, employer: 0.005 })
+  })
+  it('deduction month follows the pay date; remit by the 15th of the next month (Jan 2027 -> 15 Feb 2027)', () => {
+    expect(fundDeductionMonth('2027-01-16')).toBe('2027-01-01')
+    expect(fundRemitDue('2027-01-01')).toBe('2027-02-15')
+    expect(fundRemitDue('2027-12-01')).toBe('2028-01-15')
+  })
+  it('no SSO ceiling; employee and employer separate; only employee part is a deduction', () => {
+    const f = fundForPayment(toSatang(40000), '2027-01-16')
+    expect(f).toMatchObject({ employee: 10000, employer: 10000 })
+    const items = new Map<string, PayItem>([
+      ['WAGE_MONTHLY', { code: 'WAGE_MONTHLY', name: 'เงินเดือน', kind: 'income', formula_code: 'W1', register_kind: null, in_ot_base: 'yes', in_sso_base: 'yes', taxable: 'yes', in_fund_base: 'yes', sort: 1 }],
+      ['DILIGENCE', { code: 'DILIGENCE', name: 'เบี้ยขยัน', kind: 'income', formula_code: 'DILIGENCE', register_kind: 'diligence', in_ot_base: 'pending', in_sso_base: 'pending', taxable: 'yes', in_fund_base: 'pending', sort: 2 }],
+      ['FUND_EMPLOYEE', { code: 'FUND_EMPLOYEE', name: 'กองทุน', kind: 'deduction', formula_code: 'F1', register_kind: null, in_ot_base: 'no', in_sso_base: 'no', taxable: 'no', in_fund_base: 'no', sort: 3 }],
+      ['FUND_EMPLOYER', { code: 'FUND_EMPLOYER', name: 'สมทบ', kind: 'employer', formula_code: 'F2', register_kind: null, in_ot_base: 'no', in_sso_base: 'no', taxable: 'no', in_fund_base: 'no', sort: 4 }],
+    ])
+    const s = suggestFund([{ item_code: 'WAGE_MONTHLY', amount: 1500000 }, { item_code: 'DILIGENCE', amount: 50000 }], items, '2027-01-16')
+    expect(s.map((x) => [x.item_code, x.amount, x.canCalc])).toEqual([['FUND_EMPLOYEE', 3750, false], ['FUND_EMPLOYER', 3750, false]])
+    expect(s[0].note).toContain('เบี้ยขยัน')
+    const t = totals([{ item_code: 'WAGE_MONTHLY', amount: 1500000 }, { item_code: 'FUND_EMPLOYEE', amount: 3750 }, { item_code: 'FUND_EMPLOYER', amount: 3750 }], items)
+    expect(t).toMatchObject({ net: 1496250, employer: 3750 })
+  })
+})
+
+describe('worksheet uses W2 only when policy has started and no exclusion applies', () => {
+  const prof = { pay_group: 'general', pay_basis: 'monthly', holiday_pay_entitled: true, sso_mode: 'deduct' } as const
+  const rate = { monthly_salary: 15000, daily_wage: null, allowance_per_day: null, skill_per_day: null }
+  const inp = { days_worked: 12, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, unpaid_leave_hours: 4, ot_hours: 0, holiday_work_hours: 0, holiday_ot_hours: 0 }
+  const period = { start: '2026-11-11', end: '2026-11-25', payDate: '2026-12-01', workHours: 104 }
+  const person = { hiredOn: '2020-01-01', leftOn: null, rateChangedInPeriod: false }
+  it('suggests 7,250 but not calculable before the policy start date', () => {
+    const l = suggestLines(prof, rate, inp, { formulas: { W2: 'enabled' }, normalHours: 8, period, person, w2From: null })
+    expect(l[0]).toMatchObject({ item_code: 'WAGE_MONTHLY', formula_code: 'W2', amount: 725000, canCalc: false })
+    const ok = suggestLines(prof, rate, inp, { formulas: { W2: 'enabled' }, normalHours: 8, period, person, w2From: '2026-11-01' })
+    expect(ok[0].canCalc).toBe(true)
+  })
+  it('mid-period starter gets no formula line', () => {
+    const l = suggestLines(prof, rate, inp, { formulas: { W2: 'enabled' }, normalHours: 8, period, person: { ...person, hiredOn: '2026-11-15' }, w2From: '2026-11-01' })
+    expect(l[0]).toMatchObject({ formula_code: null, amount: 0, canCalc: false })
   })
 })

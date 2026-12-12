@@ -51,8 +51,11 @@ create table staff.formula_rules (
 insert into staff.formula_rules (code, title, status, legal_source, note, enabled_note, enabled_at) values
  ('W1', 'รายเดือน: เงินเดือน ÷ 2 ต่องวด', 'enabled', 'ข้อตกลงบริษัท · พ.ร.บ.คุ้มครองแรงงาน ม.70',
   'ทำงานครบงวด ไม่มีลาไม่รับค่าจ้าง ไม่เข้า/ออกกลางงวด', 'ผู้ใช้ยืนยัน 10 ธ.ค. 2569', now()),
- ('W2', 'รายเดือน: เข้า/ออกกลางงวด หรือลาไม่รับค่าจ้าง', 'pending', 'ไม่มีตัวหารในกฎหมาย ต้องเป็นข้อตกลงบริษัท',
-  'เสนอสูตรและตัวอย่างใน docs/payroll-worksheet-th.md ก่อนเปิด', null, null),
+ ('W2', 'รายเดือน ลาไม่รับค่าจ้าง: เงินเดือน ÷ 2 − (เงินเดือน ÷ 30 ÷ 8 × ชม.ลาไม่รับค่าจ้างที่อนุมัติ/ตรวจแล้ว)', 'needs_confirmation',
+  'นโยบายบริษัท (ผู้ใช้ยืนยัน 12 ธ.ค. 2569) · ต้องตรวจ พ.ร.บ.คุ้มครองแรงงาน (ม.68 ค่าจ้างต่อวัน/ชม., ม.70, ม.76) และสิทธิเดิมก่อนเปิดเงินจริง',
+  'เฉพาะรายเดือนที่มีสิทธิเงินเดือนเต็มงวด · ลาเป็นชั่วโมงจริง (เช้า 3.5 ชม. บ่าย 4.5 ชม.) · ไม่ใช้กับลาทั้งเดือน เข้าใหม่ ลาออก เปลี่ยนเงินเดือนกลางงวด (W4) · เปิดได้เมื่อกำหนดวันเริ่มใช้', null, null),
+ ('W4', 'รายเดือน: เข้าใหม่/ลาออก/ลาไม่รับค่าจ้างทั้งเดือน/เปลี่ยนเงินเดือนกลางงวด', 'pending', 'ต้องแยกวิธีและส่งตัวอย่างให้ผู้ใช้ตรวจ',
+  'กรอกยอดปรับที่ตรวจแล้วเอง', null, null),
  ('W3', 'รายวัน: อัตรา × (วันทำงาน + วันหยุด/วันลาที่มีสิทธิได้ค่าจ้าง)', 'needs_confirmation',
   'พ.ร.บ.คุ้มครองแรงงาน ม.56, 57, 59, 62', 'HR กรอกจำนวนวันหยุด/วันลาที่ได้ค่าจ้างเอง', null, null),
  ('R_DAY', 'เบี้ยเลี้ยง: อัตรารายคน × วันมาทำงาน', 'enabled', 'ข้อตกลงบริษัท',
@@ -81,7 +84,8 @@ create trigger audit after insert or update or delete on staff.formula_rules for
 create trigger no_delete before delete on staff.formula_rules for each row execute function staff.block_change();
 
 -- Admin only: enabling a formula for real money needs a note of who confirmed it.
-create function staff.set_formula_status(p_code text, p_status text, p_note text) returns staff.formula_rules
+create function staff.set_formula_status(p_code text, p_status text, p_note text, p_effective_from date default null)
+returns staff.formula_rules
 language plpgsql security definer set search_path = '' as $$
 declare v staff.formula_rules;
 begin
@@ -91,7 +95,12 @@ begin
   if p_status = 'enabled' and length(trim(coalesce(p_note, ''))) < 5 then
     raise exception 'ต้องระบุผู้ยืนยันและแหล่งอ้างอิงก่อนเปิดใช้สูตร' using errcode = '22023';
   end if;
+  if p_status = 'enabled' and p_code = 'W2'
+     and coalesce(p_effective_from, (select effective_from from staff.formula_rules where code = 'W2')) is null then
+    raise exception 'นโยบายลาไม่รับค่าจ้าง (W2) ต้องกำหนดวันเริ่มใช้ก่อนเปิด' using errcode = '22023';
+  end if;
   update staff.formula_rules set status = p_status,
+    effective_from = coalesce(p_effective_from, effective_from),
     enabled_note = case when p_status = 'enabled' then trim(p_note) else enabled_note end,
     enabled_at = case when p_status = 'enabled' then now() else null end,
     enabled_by = case when p_status = 'enabled' then staff.current_employee_id() else null end,
@@ -134,13 +143,13 @@ create table staff.pay_items (
 insert into staff.pay_items (code, name, kind, slip_field, formula_code, register_kind,
   in_ot_base, in_sso_base, taxable, in_fund_base, condition_note, sort) values
  ('WAGE_MONTHLY', 'เงินเดือน', 'income', 'base_pay', 'W1', null, 'yes', 'yes', 'yes', 'yes', 'ชีตฐานเงินเดือน คอลัมน์ P', 10),
- ('WAGE_DAILY', 'ค่าแรงรายวัน', 'income', 'base_pay', 'W3', null, 'yes', 'yes', 'yes', 'pending', 'คอลัมน์ Q', 11),
- ('WAGE_ADJUST', 'ปรับค่าจ้าง (เข้า/ออกกลางงวด, ลาไม่รับค่าจ้าง)', 'income', 'base_pay', 'W2', null, 'yes', 'yes', 'yes', 'pending', 'กรอกยอดที่ตรวจแล้ว (ใส่ติดลบไม่ได้ ใช้รายการหักแทน)', 12),
- ('OT_WORKDAY', 'OT วันทำงาน', 'income', 'ot_pay', 'O1', null, 'no', 'no', 'yes', 'no', null, 20),
+ ('WAGE_DAILY', 'ค่าแรงรายวัน', 'income', 'base_pay', 'W3', null, 'yes', 'yes', 'yes', 'yes', 'คอลัมน์ Q', 11),
+ ('WAGE_ADJUST', 'ปรับค่าจ้าง (เข้า/ออกกลางงวด, เปลี่ยนเงินเดือน)', 'income', 'base_pay', 'W4', null, 'yes', 'yes', 'yes', 'pending', 'กรอกยอดที่ตรวจแล้ว (ใส่ติดลบไม่ได้ ใช้รายการหักแทน)', 12),
+ ('OT_WORKDAY', 'OT วันทำงาน', 'income', 'ot_pay', 'O1', null, 'no', 'no', 'yes', 'pending', 'ฐานกองทุน: รอบัญชียืนยัน', 20),
  ('HOLIDAY_WORK', 'ค่าทำงานในวันหยุด', 'income', 'ot_pay', 'D1', null, 'no', 'pending', 'yes', 'pending', 'D1 หรือ D2 ตามสิทธิค่าจ้างวันหยุด', 21),
- ('HOLIDAY_OT', 'OT วันหยุด', 'income', 'ot_pay', 'O2', null, 'no', 'no', 'yes', 'no', null, 22),
- ('ALLOWANCE', 'เบี้ยเลี้ยง', 'income', 'allowance', 'R_DAY', null, 'pending', 'yes', 'yes', 'pending', 'คอลัมน์ R จ่ายเฉพาะวันมาทำงาน', 30),
- ('SKILL', 'ค่าทักษะ/ค่าฝีมือ', 'income', 'skill_pay', 'S_DAY', null, 'pending', 'yes', 'yes', 'pending', 'คอลัมน์ S จ่ายเฉพาะวันมาทำงาน', 31),
+ ('HOLIDAY_OT', 'OT วันหยุด', 'income', 'ot_pay', 'O2', null, 'no', 'no', 'yes', 'pending', 'ฐานกองทุน: รอบัญชียืนยัน', 22),
+ ('ALLOWANCE', 'เบี้ยเลี้ยง', 'income', 'allowance', 'R_DAY', null, 'pending', 'yes', 'yes', 'yes', 'คอลัมน์ R จ่ายเฉพาะวันมาทำงาน', 30),
+ ('SKILL', 'ค่าทักษะ/ค่าฝีมือ', 'income', 'skill_pay', 'S_DAY', null, 'pending', 'yes', 'yes', 'yes', 'คอลัมน์ S จ่ายเฉพาะวันมาทำงาน', 31),
  ('DIRTY', 'ค่าสกปรก', 'income', 'extra_pay', 'T_U_V', null, 'pending', 'pending', 'yes', 'pending', 'คอลัมน์ T รอตรวจเงื่อนไข', 32),
  ('POSITION', 'ค่าตำแหน่ง', 'income', 'extra_pay', 'T_U_V', null, 'pending', 'pending', 'yes', 'pending', 'คอลัมน์ U รอตรวจเงื่อนไข', 33),
  ('SAFETY', 'ค่าเซฟตี้', 'income', 'extra_pay', 'T_U_V', null, 'pending', 'pending', 'yes', 'pending', 'คอลัมน์ V รอตรวจเงื่อนไข', 34),
@@ -148,6 +157,7 @@ insert into staff.pay_items (code, name, kind, slip_field, formula_code, registe
  ('GUARD_PAY', 'ค่าจ้าง รปภ. (ยอดที่ตรวจแล้ว)', 'income', 'base_pay', null, null, 'no', 'pending', 'yes', 'pending', 'รอตรวจสูตรเฉพาะ รปภ.', 40),
  ('GUARD_OT', 'OT รปภ. (ยอดที่ตรวจแล้ว)', 'income', 'ot_pay', null, null, 'no', 'no', 'yes', 'no', 'รอตรวจสูตรเฉพาะ รปภ.', 41),
  ('CONTRACT', 'ยอดเหมา', 'income', 'base_pay', null, null, 'no', 'no', 'yes', 'no', 'ตามใบงาน', 45),
+ ('PHONE', 'ค่าโทรศัพท์', 'income', 'extra_pay', null, null, 'pending', 'pending', 'yes', 'pending', 'ฐาน ปกส./กองทุน รอตรวจเงื่อนไข', 36),
  ('OTHER_INCOME', 'รายได้อื่น', 'income', 'extra_pay', null, null, 'pending', 'pending', 'yes', 'pending', 'ต้องระบุเหตุผล', 49),
  ('SSO', 'ประกันสังคม', 'deduction', 'social_security', 'S2', null, 'no', 'no', 'no', 'no', null, 60),
  ('TAX', 'ภาษีหัก ณ ที่จ่าย', 'deduction', 'tax', 'T1', null, 'no', 'no', 'no', 'no', 'กรอกยอดที่บัญชีตรวจ', 61),
@@ -249,9 +259,15 @@ create table staff.fund_settings (
   check (not enabled or (employee_rate is not null and employer_rate is not null and rounding is not null
          and remittance is not null and length(trim(coalesce(confirmed_note, ''))) >= 5))
 );
-insert into staff.fund_settings (effective_from, base_note, sources) values
- ('2027-01-01', 'ผู้ใช้แจ้ง: เงินเดือนอย่างเดียว · ธรรมนิติ: รวมเบี้ยเลี้ยงประจำ ค่าจ้างวันหยุด/วันลา → ต้องให้บัญชีเทียบนิยามค่าจ้าง',
-  'พ.ร.ฎ.กำหนดระยะเวลาเริ่มจัดเก็บฯ พ.ศ. 2569 (เริ่มเก็บ 1 ม.ค. 2570); กฎกระทรวงกำหนดอัตราเงินสะสมและเงินสมทบฯ พ.ศ. 2569 (ราชกิจจาฯ 13 พ.ย. 2569, ใช้ 1 ม.ค. 2570) ตัวเลขอัตราในบัญชีท้ายยังไม่ได้เห็น; ข่าว/บทความรายงาน 0.25% ฝ่ายละ ถึง 31 ธ.ค. 2574 และนำส่งรายเดือนภายในวันที่ 15');
+insert into staff.fund_settings (effective_from, employee_rate, employer_rate, base_note, remittance, sources) values
+ ('2027-01-01', 0.0025, 0.0025,
+  'บัญชียืนยัน: ค่าแรง/เงินเดือน + เบี้ยเลี้ยง + ค่าทักษะ · รอยืนยัน: OT ค่าโทรศัพท์ ค่าสกปรก ค่าตำแหน่ง ค่าเซฟตี้ เบี้ยขยัน · ไม่ใช้เพดานฐานประกันสังคม',
+  'ภายในวันที่ 15 ของเดือนถัดจากเดือนที่หักเงินสะสม (ยอดหัก ม.ค. 2570 นำส่งภายใน 15 ก.พ. 2570)',
+  'อัตรา: กฎกระทรวงกำหนดอัตราเงินสะสมและเงินสมทบเข้ากองทุนสงเคราะห์ลูกจ้าง พ.ศ. 2569 https://ratchakitcha.soc.go.th/documents/135735.pdf (1 ม.ค. 2570–31 ธ.ค. 2574 ฝ่ายละ 0.25%) · การนำส่ง: https://ratchakitcha.soc.go.th/documents/51462.pdf (ต้องตรวจประกาศแก้ไขที่มีผลร่วมด้วย) · เริ่มเก็บ 1 ม.ค. 2570 ตาม พ.ร.ฎ. 2569'),
+ ('2032-01-01', 0.0050, 0.0050,
+  'เหมือนแถว 2027-01-01',
+  'ภายในวันที่ 15 ของเดือนถัดจากเดือนที่หักเงินสะสม',
+  'กฎกระทรวงฯ พ.ศ. 2569 https://ratchakitcha.soc.go.th/documents/135735.pdf ตั้งแต่ 1 ม.ค. 2575 ฝ่ายละ 0.50% (ไม่ใช้วันที่ 1 ต.ค. 2574 ตามภาพประชาสัมพันธ์เดิม)');
 create trigger touch before update on staff.fund_settings for each row execute function staff.touch_updated_at();
 create trigger audit after insert or update or delete on staff.fund_settings for each row execute function staff.write_audit();
 
@@ -266,6 +282,26 @@ alter table staff.pay_periods
   add column reviewed_at timestamptz, add column reviewed_by uuid references staff.employees (id),
   add column closed_at   timestamptz, add column closed_by   uuid references staff.employees (id),
   add check (not sso_month_confirmed or sso_month is not null);
+-- Internal deadline to send the SSO month report to the accountant (company rule: by the 5th of the next month)
+-- and the SSO remittance due date as filed (15th of the month after the SSO month). Separate from pay date.
+alter table staff.pay_periods
+  add column sso_report_due date generated always as ((sso_month + interval '1 month 4 days')::date) stored,
+  add column sso_remit_due  date generated always as ((sso_month + interval '1 month 14 days')::date) stored;
+
+-- Company rule confirmed 12 Dec 2026: SSO month M = period 26 of M-1 .. 10 of M + period 11 .. 25 of M,
+-- i.e. the month in which the work period ENDS (not the pay-date month).
+create function staff.company_sso_month(p_end date) returns date
+language sql immutable set search_path = '' as $$ select date_trunc('month', p_end)::date $$;
+
+create function staff.default_sso_month() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if new.sso_month is null then new.sso_month := staff.company_sso_month(new.end_date); end if;
+  return new;
+end
+$$;
+create trigger default_sso_month before insert on staff.pay_periods for each row execute function staff.default_sso_month();
+update staff.pay_periods set sso_month = staff.company_sso_month(end_date) where sso_month is null;
 
 create table staff.payroll_period_events (
   id         bigint generated always as identity primary key,
@@ -309,6 +345,8 @@ create table staff.payroll_inputs (
   paid_holiday_days   numeric(5, 2) not null default 0 check (paid_holiday_days >= 0),
   paid_leave_days     numeric(5, 2) not null default 0 check (paid_leave_days >= 0),
   unpaid_days         numeric(5, 2) not null default 0 check (unpaid_days >= 0),
+  -- Monthly staff: approved and checked unpaid leave in REAL hours (morning 08:30-12:00 = 3.5, afternoon 13:00-17:30 = 4.5).
+  unpaid_leave_hours  numeric(6, 2) not null default 0 check (unpaid_leave_hours >= 0),
   ot_hours            numeric(6, 2) not null default 0 check (ot_hours >= 0),
   holiday_work_hours  numeric(6, 2) not null default 0 check (holiday_work_hours >= 0),
   holiday_ot_hours    numeric(6, 2) not null default 0 check (holiday_ot_hours >= 0),
@@ -831,16 +869,18 @@ begin
   if jsonb_typeof(coalesce(p_lines, '[]')) <> 'array' then raise exception 'p_lines must be an array'; end if;
 
   insert into staff.payroll_inputs as i (period_id, employee_id, days_worked, paid_holiday_days, paid_leave_days,
-    unpaid_days, ot_hours, holiday_work_hours, holiday_ot_hours, attendance_checked, note)
+    unpaid_days, unpaid_leave_hours, ot_hours, holiday_work_hours, holiday_ot_hours, attendance_checked, note)
   values (p_period_id, p_employee_id,
     coalesce((p_inputs ->> 'days_worked')::numeric, 0), coalesce((p_inputs ->> 'paid_holiday_days')::numeric, 0),
     coalesce((p_inputs ->> 'paid_leave_days')::numeric, 0), coalesce((p_inputs ->> 'unpaid_days')::numeric, 0),
+    coalesce((p_inputs ->> 'unpaid_leave_hours')::numeric, 0),
     coalesce((p_inputs ->> 'ot_hours')::numeric, 0), coalesce((p_inputs ->> 'holiday_work_hours')::numeric, 0),
     coalesce((p_inputs ->> 'holiday_ot_hours')::numeric, 0), coalesce((p_inputs ->> 'attendance_checked')::boolean, false),
     nullif(trim(p_inputs ->> 'note'), ''))
   on conflict (period_id, employee_id) do update set
     days_worked = excluded.days_worked, paid_holiday_days = excluded.paid_holiday_days,
-    paid_leave_days = excluded.paid_leave_days, unpaid_days = excluded.unpaid_days, ot_hours = excluded.ot_hours,
+    paid_leave_days = excluded.paid_leave_days, unpaid_days = excluded.unpaid_days,
+    unpaid_leave_hours = excluded.unpaid_leave_hours, ot_hours = excluded.ot_hours,
     holiday_work_hours = excluded.holiday_work_hours, holiday_ot_hours = excluded.holiday_ot_hours,
     attendance_checked = excluded.attendance_checked, note = excluded.note, updated_by = staff.current_employee_id();
 
@@ -865,8 +905,13 @@ begin
       end if;
       v_formula := v_line ->> 'formula_code';
       if v_formula is null or not (v_formula = v_item.formula_code
-          or (v_item.code = 'HOLIDAY_WORK' and v_formula in ('D1', 'D2'))) then
+          or (v_item.code = 'HOLIDAY_WORK' and v_formula in ('D1', 'D2'))
+          or (v_item.code = 'WAGE_MONTHLY' and v_formula = 'W2')) then
         raise exception 'สูตร % ใช้กับ % ไม่ได้', v_formula, v_item.name;
+      end if;
+      if v_formula = 'W2' and not exists (select 1 from staff.formula_rules where code = 'W2'
+                                          and effective_from <= v_period.end_date) then
+        raise exception 'นโยบายลาไม่รับค่าจ้าง (W2) ยังไม่มีผลในงวดนี้' using errcode = '42501';
       end if;
       if not staff.formula_enabled(v_formula) or (v_item.code = 'SSO' and not staff.formula_enabled('S1')) then
         raise exception 'สูตร % ยังไม่เปิดใช้กับเงินจริง ให้กรอกยอดที่ตรวจแล้วแทน', v_formula using errcode = '42501';
@@ -896,8 +941,9 @@ begin
     if v_item.code = 'SSO' and v_prof.sso_mode <> 'deduct' then
       raise exception 'ยังไม่ได้ตั้งให้หักประกันสังคมของพนักงานคนนี้';
     end if;
-    if v_item.code in ('FUND_EMPLOYEE', 'FUND_EMPLOYER') and (v_prof.fund_mode <> 'member' or not exists (
-        select 1 from staff.fund_settings f where f.enabled and f.effective_from <= v_period.end_date)) then
+    if v_item.code in ('FUND_EMPLOYEE', 'FUND_EMPLOYER') and (v_prof.fund_mode <> 'member' or not coalesce((
+        select f.enabled from staff.fund_settings f where f.effective_from <= coalesce(v_period.pay_date, v_period.end_date)
+        order by f.effective_from desc limit 1), false)) then
       raise exception 'กองทุนสงเคราะห์ลูกจ้างยังไม่เปิดหัก (รอบัญชียืนยันอัตราและผู้เข้าร่วม)' using errcode = '42501';
     end if;
 
@@ -924,6 +970,9 @@ begin
   perform staff.require_payroll();
   select * into v from staff.pay_periods where id = p_period_id for update;
   if v.payroll_status <> 'draft' then raise exception 'เปลี่ยนเดือนประกันสังคมได้เฉพาะงวดที่เป็นร่าง'; end if;
+  if p_month is not null and date_trunc('month', p_month)::date <> staff.company_sso_month(v.end_date) then
+    raise exception 'เดือนประกันสังคมต้องเป็นเดือนที่งวดสิ้นสุด (%) ตามรอบที่บริษัทยืนยัน', to_char(staff.company_sso_month(v.end_date), 'YYYY-MM');
+  end if;
   update staff.pay_periods set sso_month = date_trunc('month', p_month)::date,
     sso_month_confirmed = coalesce(p_confirmed, false) and p_month is not null
   where id = p_period_id returning * into v;
@@ -1587,7 +1636,7 @@ begin
     execute format('revoke all on function staff.%s from public, anon, authenticated', f);
   end loop;
   foreach f in array array[
-    'set_formula_status(text, text, text)', 'formula_enabled(text)', 'debt_balance(text, uuid)', 'payroll_people()',
+    'set_formula_status(text, text, text, date)', 'formula_enabled(text)', 'debt_balance(text, uuid)', 'payroll_people()',
     'save_payroll_employee(uuid, uuid, jsonb, jsonb)', 'set_period_sso_month(uuid, date, boolean)',
     'payroll_sso_context(uuid)', 'set_payroll_status(uuid, text, text)', 'close_payroll_period(uuid, text)',
     'confirm_payroll_payment(uuid, uuid, numeric, text, text, date, text)', 'reverse_payroll_payment(uuid, text)',
@@ -1598,3 +1647,58 @@ begin
   end loop;
 end
 $$;
+
+-- ---------------------------------------------------------------------------
+-- 17. Monthly reports: SSO month (period 1 / period 2 / month) and welfare fund (period / month / year + remittance)
+-- ---------------------------------------------------------------------------
+-- SSO by the company's SSO month. Only closed/paid periods count as final; open ones are shown with their status.
+create view staff.sso_period_report with (security_invoker = true) as
+select pp.sso_month, pp.sso_report_due, pp.sso_remit_due, l.employee_id, pp.id as period_id, pp.name as period_name,
+  pp.start_date, pp.end_date, pp.pay_date, pp.payroll_status,
+  case when extract(day from pp.end_date) = 10 then 1 when extract(day from pp.end_date) = 25 then 2 end as period_no,
+  sum(case when i.in_sso_base = 'yes' then l.amount else 0 end) as sso_base,
+  sum(case when l.item_code = 'SSO' then l.amount else 0 end) as sso
+from staff.payroll_lines l
+join staff.pay_periods pp on pp.id = l.period_id
+join staff.pay_items i on i.code = l.item_code
+where pp.sso_month is not null
+group by pp.sso_month, pp.sso_report_due, pp.sso_remit_due, l.employee_id, pp.id, pp.name, pp.start_date, pp.end_date,
+  pp.pay_date, pp.payroll_status;
+
+-- Welfare fund by DEDUCTION month (= month of the pay date: contributions are deducted when wages are paid).
+-- Deliberately NOT tied to the SSO month mapping.
+create view staff.fund_period_report with (security_invoker = true) as
+select date_trunc('month', coalesce(pp.pay_date, pp.end_date))::date as deduction_month,
+  (date_trunc('month', coalesce(pp.pay_date, pp.end_date)) + interval '1 month 14 days')::date as remit_due,
+  l.employee_id, pp.id as period_id, pp.name as period_name, pp.pay_date, pp.payroll_status,
+  sum(case when i.in_fund_base = 'yes' then l.amount else 0 end) as fund_base,
+  sum(case when l.item_code = 'FUND_EMPLOYEE' then l.amount else 0 end) as fund_employee,
+  sum(case when l.item_code = 'FUND_EMPLOYER' then l.amount else 0 end) as fund_employer
+from staff.payroll_lines l
+join staff.pay_periods pp on pp.id = l.period_id
+join staff.pay_items i on i.code = l.item_code
+group by 1, 2, l.employee_id, pp.id, pp.name, pp.pay_date, pp.payroll_status;
+
+create table staff.fund_remittances (
+  id               uuid primary key default gen_random_uuid(),
+  deduction_month  date not null unique check (deduction_month = date_trunc('month', deduction_month)::date),
+  due_date         date generated always as ((deduction_month + interval '1 month 14 days')::date) stored,
+  employee_total   numeric(12, 2) not null check (employee_total >= 0),
+  employer_total   numeric(12, 2) not null check (employer_total >= 0),
+  remitted_on      date,
+  reference        text,
+  note             text,
+  created_by       uuid references staff.employees (id) default staff.current_employee_id(),
+  created_at       timestamptz not null default now(),
+  check ((remitted_on is null) = (reference is null))
+);
+create trigger audit after insert or update on staff.fund_remittances for each row execute function staff.write_audit();
+create trigger no_delete before delete on staff.fund_remittances for each row execute function staff.block_change();
+alter table staff.fund_remittances enable row level security;
+create policy payroll_read on staff.fund_remittances for select to authenticated using (staff.is_payroll());
+create policy payroll_insert on staff.fund_remittances for insert to authenticated with check (staff.is_payroll());
+create policy payroll_update on staff.fund_remittances for update to authenticated using (staff.is_payroll()) with check (staff.is_payroll());
+grant select, insert (deduction_month, employee_total, employer_total, remitted_on, reference, note),
+  update (remitted_on, reference, note) on staff.fund_remittances to authenticated;
+grant all on staff.fund_remittances to service_role;
+grant select on staff.sso_period_report, staff.fund_period_report to authenticated;

@@ -48,10 +48,21 @@ export function ssoForPeriod(i: SsoInput): SsoResult {
 }
 
 /**
- * SSO month PROPOSAL for review (not a decided rule): SSA s.47 says contributions are deducted each time
- * wages are paid and remitted by the 15th of the next month, which points to the PAY-DATE month.
- * The current Excel groups by the CUT-OFF month. Both are shown; payroll confirms per period.
+ * Company rule (confirmed 12 Dec 2026): SSO month M = period 26 of M-1 .. 10 of M + period 11 .. 25 of M,
+ * i.e. the month in which the work period ends. The report goes to the accountant by the 5th of M+1
+ * (internal deadline); the SSO remittance due date (15th of M+1) is stored separately.
+ * Note (reported, not changed): SSA s.47 ties deduction to the wage payment, so the 11–25 period paid on the 1st
+ * of M+1 would be a deduction of month M+1 under a pay-date reading. The company mapping is kept.
  */
-export function ssoMonthOptions(endDate: string, payDate: string): { byPayDate: string; byCutoff: string } {
-  return { byPayDate: payDate.slice(0, 7) + '-01', byCutoff: endDate.slice(0, 7) + '-01' }
+export function companySsoMonth(periodEnd: string): string {
+  return periodEnd.slice(0, 7) + '-01'
 }
+
+const addMonthDay = (month: string, day: number) => {
+  const y = Number(month.slice(0, 4)); const m = Number(month.slice(5, 7))
+  const d = new Date(Date.UTC(y, m, day))   // month index m = next month
+  return d.toISOString().slice(0, 10)
+}
+export const ssoReportDue = (ssoMonth: string) => addMonthDay(ssoMonth, 5)
+export const ssoRemitDue = (ssoMonth: string) => addMonthDay(ssoMonth, 15)
+export const payDateMonth = (payDate: string) => payDate.slice(0, 7) + '-01'

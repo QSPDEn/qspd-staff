@@ -63,13 +63,15 @@ select pg_temp.expect_error($$insert into staff.pay_rates (employee_id, effectiv
 
 insert into staff.pay_periods (name, period_type, start_date, end_date, pay_date)
 values ('WEEK2 11-25 พ.ย. 2569', 'custom', '2026-11-11', '2026-11-25', '2026-12-01'),
-       ('WEEK1 26 พ.ย.-10 ธ.ค. 2569', 'custom', '2026-11-26', '2026-12-10', '2026-12-16');
+       ('WEEK1 26 พ.ย.-10 ธ.ค. 2569', 'custom', '2026-11-26', '2026-12-10', '2026-12-16'),
+       ('WEEK1 26 ต.ค.-10 พ.ย. 2569', 'custom', '2026-10-26', '2026-11-10', '2026-11-16');
 create temp table ids2 as select
   (select id from staff.pay_periods where start_date = '2026-11-11' and name = 'WEEK2 11-25 พ.ย. 2569') as p2,
-  (select id from staff.pay_periods where start_date = '2026-11-26' and name = 'WEEK1 26 พ.ย.-10 ธ.ค. 2569') as p3;
+  (select id from staff.pay_periods where start_date = '2026-11-26' and name = 'WEEK1 26 พ.ย.-10 ธ.ค. 2569') as p3,
+  (select id from staff.pay_periods where start_date = '2026-10-26' and name = 'WEEK1 26 ต.ค.-10 พ.ย. 2569') as p1;
 reset role;
-alter table ids add column p2 uuid, add column p3 uuid;
-update ids set p2 = (select p2 from ids2), p3 = (select p3 from ids2);
+alter table ids add column p2 uuid, add column p3 uuid, add column p1 uuid;
+update ids set p2 = (select p2 from ids2), p3 = (select p3 from ids2), p1 = (select p1 from ids2);
 set role authenticated;
 
 -- Formula gates ---------------------------------------------------------------------
@@ -162,8 +164,15 @@ select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, 
 
 -- Review needs a confirmed SSO month
 select pg_temp.expect_error(format($$select staff.set_payroll_status(%L, 'reviewed')$$, (select p2 from ids)), 'เดือนประกันสังคม');
-select staff.set_period_sso_month((select p2 from ids), '2026-12-01', true);
-select pg_temp.eq((select sso_month from staff.pay_periods where id = (select p2 from ids)), '2026-12-01'::date, 'sso month stored separately');
+-- Company SSO month: 26 Oct-10 Nov + 11-25 Nov = November; report to accountant by 5 Dec; remit due 15 Dec.
+select pg_temp.eq((select sso_month from staff.pay_periods where id = (select p2 from ids)), '2026-11-01'::date, 'WEEK2 11-25 Nov -> SSO November (paid 1 Dec)');
+select pg_temp.eq((select sso_month from staff.pay_periods where id = (select p1 from ids)), '2026-11-01'::date, 'WEEK1 26 Oct-10 Nov -> SSO November');
+select pg_temp.eq((select sso_month from staff.pay_periods where id = (select p3 from ids)), '2026-12-01'::date, 'WEEK1 26 Nov-10 Dec -> SSO December (crosses month)');
+select pg_temp.eq((select sso_report_due::text || ' ' || sso_remit_due::text from staff.pay_periods where id = (select p2 from ids)),
+  '2026-12-05 2026-12-15', 'report to accountant by the 5th, remittance due date stored separately');
+select pg_temp.eq((select pay_date from staff.pay_periods where id = (select p2 from ids)), '2026-12-01'::date, 'pay date kept separately');
+select pg_temp.expect_error(format($$select staff.set_period_sso_month(%L, '2026-12-01', true)$$, (select p2 from ids)), 'ตามรอบที่บริษัทยืนยัน');
+select staff.set_period_sso_month((select p2 from ids), '2026-11-01', true);
 select staff.set_payroll_status((select p2 from ids), 'reviewed');
 select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{}', '[]')$$, (select p2 from ids), (select e1 from ids)), 'ไม่ใช่ร่าง');
 select pg_temp.eq((staff.close_payroll_period((select p2 from ids))) ->> 'ok', 'true', 'close -> slip drafts via import_payslips');
@@ -203,8 +212,8 @@ select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, 
   (select id from staff.diligence_results where employee_id = (select e1 from ids) and round_month = '2026-11-01' and status = 'current')), '');
 
 -- SSO context for the next period of the same SSO month
-select staff.set_period_sso_month((select p3 from ids), '2026-12-01', true);
-select pg_temp.eq((select prev_sso from staff.payroll_sso_context((select p3 from ids)) where employee_id = (select e1 from ids)),
+select staff.set_period_sso_month((select p1 from ids), '2026-11-01', true);
+select pg_temp.eq((select prev_sso from staff.payroll_sso_context((select p1 from ids)) where employee_id = (select e1 from ids)),
   750::numeric, 'SSO already deducted in the same SSO month');
 
 -- YTD by pay date
@@ -225,6 +234,30 @@ select pg_temp.eq((staff.import_legacy('payroll_history', '[{"row":2,"employee_c
   'old3.xlsx', repeat('d', 64), true) ->> 'ok'), 'false', 'history overlapping a paid system period refused');
 select pg_temp.eq((select sso from staff.payroll_ytd where employee_id = (select e2 from ids) and tax_year = 2026), 300::numeric, 'history in YTD once');
 
+-- SSO month report: period 1 + period 2 + month total, no double deduction
+select staff.save_payroll_employee((select p1 from ids), (select e1 from ids), '{"days_worked":12}',
+  '[{"item_code":"WAGE_MONTHLY","source":"calc","formula_code":"W1","amount":15000},{"item_code":"SSO","source":"manual","amount":125}]');
+select pg_temp.eq((select string_agg(period_no || ':' || sso_base || '/' || sso, ' ' order by period_no) from staff.sso_period_report
+  where employee_id = (select e1 from ids) and sso_month = '2026-11-01'), '1:15000.00/125.00 2:15650.00/750.00', 'SSO month: period 1 and period 2');
+select pg_temp.eq((select sum(sso) from staff.sso_period_report where employee_id = (select e1 from ids) and sso_month = '2026-11-01'),
+  875::numeric, 'SSO month total = 875 (ceiling, not a target)');
+select pg_temp.eq((select prev_sso from staff.payroll_sso_context((select p1 from ids)) where employee_id = (select e1 from ids)),
+  750::numeric, 'period 1 sees what period 2 of the same SSO month deducted');
+
+-- Welfare fund: rates per ministerial regulation 2569, off until confirmed; deduction month = pay-date month
+select pg_temp.eq((select string_agg(effective_from || '=' || employee_rate || '/' || employer_rate, ' ' order by effective_from)
+  from staff.fund_settings), '2027-01-01=0.0025/0.0025 2032-01-01=0.0050/0.0050', 'fund rates 0.25% to 2031, 0.50% from 2032');
+select pg_temp.eq((select count(*) from staff.fund_settings where enabled)::int, 0, 'fund deduction off');
+select pg_temp.eq((select deduction_month::text || ' ' || remit_due::text from staff.fund_period_report
+  where period_id = (select p2 from ids) and employee_id = (select e1 from ids)), '2026-12-01 2027-01-15',
+  'fund month follows pay date (1 Dec), not the SSO month (Nov); remit by the 15th of next month');
+select pg_temp.eq((select fund_base from staff.fund_period_report where period_id = (select p2 from ids) and employee_id = (select e1 from ids)),
+  15650::numeric, 'fund base = wage + allowance (+ skill); diligence pending, not included');
+insert into staff.fund_remittances (deduction_month, employee_total, employer_total) values ('2027-01-01', 0, 0);
+select pg_temp.eq((select due_date from staff.fund_remittances where deduction_month = '2027-01-01'), '2027-02-15'::date, 'January 2027 deductions due 15 Feb 2027');
+select pg_temp.expect_error($$update staff.fund_remittances set remitted_on = '2027-02-10' where deduction_month = '2027-01-01'$$, 'check constraint');
+update staff.fund_remittances set remitted_on = '2027-02-10', reference = 'กสล-001' where deduction_month = '2027-01-01';
+
 -- HR (not payroll) can mark day statuses but cannot read pay
 select pg_temp.as_user('00000000-0000-0000-0000-00000000000c');
 select pg_temp.eq((select count(*) from staff.payroll_lines)::int, 0, 'HR sees no payroll lines');
@@ -235,6 +268,19 @@ select pg_temp.expect_error($$select staff.evaluate_diligence(gen_random_uuid(),
 select pg_temp.as_user('00000000-0000-0000-0000-00000000000a');
 select pg_temp.expect_error($$select staff.set_formula_status('O1', 'enabled', '')$$, '');
 select pg_temp.eq((staff.set_formula_status('O1', 'enabled', 'บัญชียืนยัน 12 ธ.ค.')).status, 'enabled', 'admin enables with note');
+
+-- W2 unpaid-leave policy: needs a start date, then only applies from that date
+select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{"unpaid_leave_hours":8}',
+  '[{"item_code":"WAGE_MONTHLY","source":"calc","formula_code":"W2","amount":14500}]')$$, (select p1 from ids), (select e1 from ids)), 'W2');
+select pg_temp.expect_error($$select staff.set_formula_status('W2', 'enabled', 'ผู้ใช้ยืนยัน 12 ธ.ค. 2569')$$, 'วันเริ่มใช้');
+select staff.set_formula_status('W2', 'enabled', 'ผู้ใช้ยืนยัน 12 ธ.ค. 2569', '2026-12-01');
+select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{"unpaid_leave_hours":8}',
+  '[{"item_code":"WAGE_MONTHLY","source":"calc","formula_code":"W2","amount":14500}]')$$, (select p1 from ids), (select e1 from ids)), 'ยังไม่มีผล');
+select pg_temp.eq((staff.save_payroll_employee((select p3 from ids), (select e1 from ids), '{"unpaid_leave_hours":12}',
+  '[{"item_code":"WAGE_MONTHLY","source":"calc","formula_code":"W2","quantity":12,"rate":125,"amount":13500}]') ->> 'income')::numeric,
+  13500::numeric, 'W2 from its start date: 15000 - 30000/30/8 x 12 h');
+select pg_temp.eq((select unpaid_leave_hours from staff.payroll_inputs where period_id = (select p3 from ids) and employee_id = (select e1 from ids)),
+  12::numeric, 'unpaid leave stored in real hours');
 reset role;
 rollback;
 \echo ALL PAYROLL SQL CHECKS PASSED

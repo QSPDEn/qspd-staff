@@ -23,6 +23,7 @@ export function SetupTab({ base, isAdmin, reloadBase }: { base: Base; isAdmin: b
   const [open, setOpen] = useState({ employee_id: '', streak: '0', as_of_round: '', note: '' })
   const [rule, setRule] = useState({ effective_from: '', tier1: '500', tier2: '750', tier3: '1000', note: '' })
   const [fnote, setFnote] = useState<Record<string, string>>({})
+  const [fdate, setFdate] = useState<Record<string, string>>({})
   const people = new Map(base.people.map((p) => [p.id, p]))
 
   const load = useCallback(async () => {
@@ -105,10 +106,11 @@ export function SetupTab({ base, isAdmin, reloadBase }: { base: Base; isAdmin: b
       <section className="card wide">
         <h2>สถานะสูตร</h2>
         <p className="muted small">สูตรที่ยังไม่ “เปิดใช้” ใช้กับเงินจริงไม่ได้ ระบบแสดงค่าแนะนำให้ตรวจแล้วกรอกเอง · ผู้ดูแลระบบเปิดใช้ได้เมื่อมีหมายเหตุว่าใครยืนยัน</p>
-        <table className="small"><thead><tr><th>รหัส</th><th>สูตร</th><th>สถานะ</th><th>แหล่งกฎหมาย</th><th>หมายเหตุ</th>{isAdmin && <th />}</tr></thead>
-          <tbody>{base.formulas.map((f) => <tr key={f.code}><td>{f.code}</td><td>{f.title}</td><td className={f.status === 'enabled' ? 'ok' : 'warn'}>{FORMULA_STATUS[f.status]}</td><td>{f.legal_source}</td><td>{f.enabled_note ?? f.note}</td>
+        <table className="small"><thead><tr><th>รหัส</th><th>สูตร</th><th>สถานะ</th><th>เริ่มใช้</th><th>แหล่งกฎหมาย</th><th>หมายเหตุ</th>{isAdmin && <th />}</tr></thead>
+          <tbody>{base.formulas.map((f) => <tr key={f.code}><td>{f.code}</td><td>{f.title}</td><td className={f.status === 'enabled' ? 'ok' : 'warn'}>{FORMULA_STATUS[f.status]}</td><td>{f.effective_from ? dateText(f.effective_from) : '—'}</td><td>{f.legal_source}</td><td>{f.enabled_note ?? f.note}</td>
             {isAdmin && <td><input placeholder="ใครยืนยัน เมื่อไร" value={fnote[f.code] ?? ''} onChange={(e) => setFnote({ ...fnote, [f.code]: e.target.value })} />
-              <select value="" onChange={(e) => e.target.value && done(supabase.rpc('set_formula_status', { p_code: f.code, p_status: e.target.value, p_note: fnote[f.code] ?? '' }), 'เปลี่ยนสถานะสูตรแล้ว')}>
+              {f.code === 'W2' && <label className="small">วันเริ่มใช้<input type="date" value={fdate[f.code] ?? ''} onChange={(e) => setFdate({ ...fdate, [f.code]: e.target.value })} /></label>}
+              <select value="" onChange={(e) => e.target.value && done(supabase.rpc('set_formula_status', { p_code: f.code, p_status: e.target.value, p_note: fnote[f.code] ?? '', p_effective_from: fdate[f.code] || null }), 'เปลี่ยนสถานะสูตรแล้ว')}>
                 <option value="">เปลี่ยนเป็น…</option><option value="enabled">เปิดใช้</option><option value="needs_confirmation">รอยืนยัน</option><option value="pending">รอตรวจเงื่อนไข</option></select></td>}
           </tr>)}</tbody></table>
       </section>
@@ -134,9 +136,17 @@ export function SetupTab({ base, isAdmin, reloadBase }: { base: Base; isAdmin: b
 
       <section className="card wide">
         <h2>กองทุนสงเคราะห์ลูกจ้าง</h2>
-        <p className="warn small">ปิดอยู่ ไม่หักจริงจนกว่าบัญชียืนยันอัตรา ฐานค่าจ้าง การปัดเศษ และการนำส่ง พร้อมผู้เข้าร่วมรายคน · เงินสะสมลูกจ้างหักจากสุทธิ เงินสมทบนายจ้างเป็นค่าใช้จ่ายบริษัท ไม่หักจากสุทธิ</p>
+        <p className="warn small">ปิดอยู่ ไม่หักจริงจนกว่าบัญชียืนยันฐานค่าจ้างที่ยังค้าง ผู้เข้าข่ายรายคน และการปัดเศษ · เงินสะสมลูกจ้างหักจากสุทธิ เงินสมทบนายจ้างเป็นค่าใช้จ่ายบริษัท ไม่หักจากสุทธิ</p>
+        <h3>ตารางยืนยันฐานกองทุน (ไม่ใช้เพดานฐานประกันสังคม)</h3>
+        <table className="small"><thead><tr><th>รายการ</th><th>รวมในฐานกองทุน</th><th>หลักเกณฑ์/สถานะ</th></tr></thead>
+          <tbody>{['WAGE_MONTHLY', 'WAGE_DAILY', 'ALLOWANCE', 'SKILL', 'OT_WORKDAY', 'HOLIDAY_WORK', 'HOLIDAY_OT', 'PHONE', 'DIRTY', 'POSITION', 'SAFETY', 'DILIGENCE'].map((c) => {
+            const i = base.items.find((x) => x.code === c)
+            if (!i) return null
+            return <tr key={c}><td>{i.name}</td><td className={i.in_fund_base === 'pending' ? 'warn' : ''}>{FLAG[i.in_fund_base]}</td>
+              <td>{['WAGE_MONTHLY', 'WAGE_DAILY', 'ALLOWANCE', 'SKILL'].includes(c) ? 'บัญชียืนยัน (ค่าแรง + เบี้ยเลี้ยง + ค่าทักษะ)' : 'ยังไม่ได้ตอบชัด ถือว่ายังไม่ยืนยัน'}</td></tr>
+          })}</tbody></table>
         {fund.map((f) => <div key={f.id} className="small">
-          <p><b>มีผล {dateText(f.effective_from)}</b> · ลูกจ้าง {f.employee_rate ?? 'รอยืนยัน'} · นายจ้าง {f.employer_rate ?? 'รอยืนยัน'} · ปัดเศษ {f.rounding ?? 'รอยืนยัน'} · นำส่ง {f.remittance ?? 'รอยืนยัน'} · {f.enabled ? <span className="ok">เปิดใช้</span> : <span className="warn">ปิด</span>}</p>
+          <p><b>มีผล {dateText(f.effective_from)}</b> · ลูกจ้าง {f.employee_rate !== null ? `${Number(f.employee_rate) * 100}%` : 'รอยืนยัน'} · นายจ้าง {f.employer_rate !== null ? `${Number(f.employer_rate) * 100}%` : 'รอยืนยัน'} · ปัดเศษ {f.rounding ?? 'รอยืนยัน'} · นำส่ง {f.remittance ?? 'รอยืนยัน'} · {f.enabled ? <span className="ok">เปิดใช้</span> : <span className="warn">ปิด</span>}</p>
           <p>ฐานค่าจ้าง: {f.base_note}</p>
           <p className="muted">แหล่งที่มา: {f.sources}</p>
         </div>)}

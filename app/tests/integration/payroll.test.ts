@@ -98,7 +98,7 @@ describe.skipIf(!url || !serviceKey)('payroll worksheet', () => {
 
   it('review needs a confirmed SSO month; close creates slip drafts; payment cuts the loan once', async () => {
     expect((await P.ppay.client.rpc('set_payroll_status', { p_period_id: periodId, p_status: 'reviewed' })).error?.message).toContain('เดือนประกันสังคม')
-    expect((await P.ppay.client.rpc('set_period_sso_month', { p_period_id: periodId, p_month: '2026-12-01', p_confirmed: true })).error).toBeNull()
+    expect((await P.ppay.client.rpc('set_period_sso_month', { p_period_id: periodId, p_month: '2026-11-01', p_confirmed: true })).error).toBeNull()
     expect((await P.ppay.client.rpc('set_payroll_status', { p_period_id: periodId, p_status: 'reviewed' })).error).toBeNull()
     const close = await P.ppay.client.rpc('close_payroll_period', { p_period_id: periodId })
     expect(close.error).toBeNull()

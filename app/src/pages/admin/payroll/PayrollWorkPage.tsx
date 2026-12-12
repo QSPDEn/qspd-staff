@@ -6,12 +6,13 @@ import { errorText } from '../../../lib/text'
 import { DiligenceTab } from './DiligenceTab'
 import { LegacyTab } from './LegacyTab'
 import { RegistersTab } from './RegistersTab'
+import { ReportsTab } from './ReportsTab'
 import { SetupTab } from './SetupTab'
 import { WorksheetTab } from './WorksheetTab'
 
 export type Base = Awaited<ReturnType<typeof loadBase>> & { diligenceRule?: string }
-type Tab = 'sheet' | 'diligence' | 'registers' | 'setup' | 'legacy'
-const TABS: [Tab, string][] = [['sheet', 'แผ่นงานงวด'], ['diligence', 'เบี้ยขยัน'], ['registers', 'ทะเบียนหนี้'], ['setup', 'ตั้งค่า'], ['legacy', 'นำเข้าข้อมูลเก่า']]
+type Tab = 'sheet' | 'reports' | 'diligence' | 'registers' | 'setup' | 'legacy'
+const TABS: [Tab, string][] = [['sheet', 'แผ่นงานงวด'], ['reports', 'รายงานเดือน (ปกส./กองทุน)'], ['diligence', 'เบี้ยขยัน'], ['registers', 'ทะเบียนหนี้'], ['setup', 'ตั้งค่า'], ['legacy', 'นำเข้าข้อมูลเก่า']]
 
 export function PayrollWorkPage() {
   const { employee } = useAuth()
@@ -45,6 +46,7 @@ export function PayrollWorkPage() {
               {period && <WorksheetTab key={period.id} base={base} period={period} reloadBase={reloadBase} />}
             </>
           )}
+          {tab === 'reports' && <ReportsTab base={base} />}
           {tab === 'diligence' && <DiligenceTab base={base} />}
           {tab === 'registers' && <RegistersTab base={base} />}
           {tab === 'setup' && <SetupTab base={base} isAdmin={employee?.role === 'admin'} reloadBase={reloadBase} />}

@@ -1,6 +1,7 @@
 // Builds the suggested lines of one employee for one period. Each line says whether it may be saved as a
 // calculated line (formula enabled) or is only a suggestion that payroll must check and type in.
-import { dailyWage, holidayWorkCode, hourlyRate, monthlyHalf, overtimePay, perDayWorked } from './formulas'
+import { dailyWage, holidayWorkCode, hourlyRate, monthlyHalf, overtimePay, perDayWorked, unpaidLeaveDeduction, w2Exclusions, w2Salary } from './formulas'
+import { fundForPayment } from './fund'
 import { sum, type Satang } from './money'
 import { ssoForPeriod } from './sso'
 
@@ -21,6 +22,7 @@ export type Rate = {
 }
 export type Inputs = {
   days_worked: number; paid_holiday_days: number; paid_leave_days: number; unpaid_days: number
+  unpaid_leave_hours: number
   ot_hours: number; holiday_work_hours: number; holiday_ot_hours: number
 }
 export type SuggestedLine = {
@@ -29,13 +31,18 @@ export type SuggestedLine = {
 }
 
 export const EMPTY_INPUTS: Inputs = {
-  days_worked: 0, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, ot_hours: 0, holiday_work_hours: 0, holiday_ot_hours: 0,
+  days_worked: 0, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, unpaid_leave_hours: 0, ot_hours: 0, holiday_work_hours: 0, holiday_ot_hours: 0,
 }
 
 export type Context = {
   formulas: Record<string, FormulaStatus>
   normalHours: number
   sso?: { month: string; prevBase: Satang; prevDeducted: Satang } | null
+  /** For W2 exclusions (join/leave/salary change/whole period). */
+  period?: { start: string; end: string; payDate: string | null; workHours: number }
+  person?: { hiredOn: string | null; leftOn: string | null; rateChangedInPeriod: boolean }
+  /** W2 start date (formula_rules.effective_from); null = no start date yet. */
+  w2From?: string | null
 }
 
 const on = (ctx: Context, code: string) => ctx.formulas[code] === 'enabled'
@@ -50,8 +57,24 @@ export function suggestLines(profile: Profile, rate: Rate | null, inp: Inputs, c
 
   // Wage
   if (profile.pay_basis === 'monthly' && rate.monthly_salary) {
-    add('WAGE_MONTHLY', 'W1', 0.5, rate.monthly_salary, monthlyHalf(rate.monthly_salary),
-      inp.unpaid_days > 0 ? 'มีลาไม่รับค่าจ้าง: สูตร W2 ยังไม่เปิด กรอกปรับยอดเอง' : '')
+    const excl = ctx.period ? w2Exclusions({ periodStart: ctx.period.start, periodEnd: ctx.period.end, hiredOn: ctx.person?.hiredOn,
+      leftOn: ctx.person?.leftOn, rateChangedInPeriod: ctx.person?.rateChangedInPeriod, unpaidHours: inp.unpaid_leave_hours,
+      periodWorkHours: ctx.period.workHours }) : []
+    if (excl.length) {
+      out.push({ item_code: 'WAGE_MONTHLY', formula_code: null, quantity: null, rate: rate.monthly_salary, amount: 0, canCalc: false,
+        note: `${excl.join(', ')}: ไม่ใช้สูตร W1/W2 (W4 รอตรวจ) กรอกยอดที่ตรวจแล้วเอง` })
+    } else if (inp.unpaid_leave_hours > 0) {
+      const ded = unpaidLeaveDeduction(rate.monthly_salary, inp.unpaid_leave_hours, ctx.normalHours)
+      const started = !!ctx.w2From && !!ctx.period && ctx.w2From <= ctx.period.end
+      out.push({ item_code: 'WAGE_MONTHLY', formula_code: 'W2', quantity: inp.unpaid_leave_hours,
+        rate: Math.round((rate.monthly_salary / 30 / ctx.normalHours) * 10000) / 10000,
+        amount: Math.max(0, w2Salary(rate.monthly_salary, inp.unpaid_leave_hours, ctx.normalHours)),
+        canCalc: on(ctx, 'W2') && started,
+        note: `ครึ่งเดือน ${monthlyHalf(rate.monthly_salary) / 100} − ลาไม่รับค่าจ้าง ${inp.unpaid_leave_hours} ชม. (${ded / 100})`
+          + (started ? '' : ' · นโยบาย W2 ยังไม่มีวันเริ่มใช้/ยังไม่มีผล') })
+    } else {
+      add('WAGE_MONTHLY', 'W1', 0.5, rate.monthly_salary, monthlyHalf(rate.monthly_salary))
+    }
   }
   if (profile.pay_basis === 'daily' && rate.daily_wage) {
     const d = inp.days_worked + inp.paid_holiday_days + inp.paid_leave_days
@@ -105,4 +128,17 @@ export function totals(lines: { item_code: string; amount: Satang }[], items: Ma
   const income = by('income')
   const deduction = by('deduction')
   return { income, deduction, employer: by('employer'), net: income - deduction }
+}
+
+/** Welfare fund suggestion: never calculable until enabled (rounding/eligibility pending). Base = items with in_fund_base = yes. */
+export function suggestFund(lines: { item_code: string; amount: Satang }[], items: Map<string, PayItem>, payDate: string): SuggestedLine[] {
+  const base = sum(lines.filter((l) => items.get(l.item_code)?.in_fund_base === 'yes').map((l) => l.amount))
+  const pending = lines.filter((l) => items.get(l.item_code)?.in_fund_base === 'pending' && l.amount > 0).map((l) => items.get(l.item_code)?.name)
+  const f = fundForPayment(base, payDate)
+  if (!f.rate) return []
+  const note = `ฐาน ${base / 100} × ${f.rate.employee * 100}% · ปัดเศษ/ผู้เข้าข่ายรอยืนยัน` + (pending.length ? ` · ยังไม่ยืนยันว่าเข้าฐาน: ${pending.join(', ')}` : '')
+  return [
+    { item_code: 'FUND_EMPLOYEE', formula_code: 'F1', quantity: null, rate: f.rate.employee, amount: f.employee, canCalc: false, note },
+    { item_code: 'FUND_EMPLOYER', formula_code: 'F2', quantity: null, rate: f.rate.employer, amount: f.employer, canCalc: false, note: 'นายจ้างสมทบ ไม่หักจากรับสุทธิ' },
+  ]
 }

@@ -7,8 +7,8 @@ import {
 } from '../../../lib/payroll/api'
 import { fmtBaht, toSatang } from '../../../lib/payroll/money'
 import { roundPaidBy, RESULT_LABEL } from '../../../lib/payroll/diligence'
-import { ssoMonthOptions } from '../../../lib/payroll/sso'
-import { EMPTY_INPUTS, suggestLines, suggestSso, totals, type Inputs, type SuggestedLine } from '../../../lib/payroll/worksheet'
+import { companySsoMonth, payDateMonth } from '../../../lib/payroll/sso'
+import { EMPTY_INPUTS, suggestFund, suggestLines, suggestSso, totals, type Inputs, type SuggestedLine } from '../../../lib/payroll/worksheet'
 import { supabase } from '../../../lib/supabase'
 import { errorText } from '../../../lib/text'
 import { dateText } from '../../../lib/time'
@@ -21,7 +21,7 @@ type Regs = Awaited<ReturnType<typeof loadRegisters>>
 const baht = (n: number) => fmtBaht(toSatang(n))
 const INPUT_LABEL: [keyof Inputs, string][] = [
   ['days_worked', 'วันมาทำงาน'], ['paid_holiday_days', 'วันหยุดที่ได้ค่าจ้าง'], ['paid_leave_days', 'วันลาที่ได้ค่าจ้าง'],
-  ['unpaid_days', 'วันลา/ขาดไม่รับค่าจ้าง'], ['ot_hours', 'ชม. OT วันทำงาน'], ['holiday_work_hours', 'ชม. ทำงานวันหยุด'],
+  ['unpaid_days', 'วันลา/ขาดไม่รับค่าจ้าง (รายวัน)'], ['unpaid_leave_hours', 'ชม.ลาไม่รับค่าจ้างที่อนุมัติ (รายเดือน)'], ['ot_hours', 'ชม. OT วันทำงาน'], ['holiday_work_hours', 'ชม. ทำงานวันหยุด'],
   ['holiday_ot_hours', 'ชม. OT วันหยุด'],
 ]
 
@@ -69,7 +69,6 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
     .sort((a, b) => (people.get(a)?.employee_code ?? '').localeCompare(people.get(b)?.employee_code ?? ''))
   const noProfile = base.people.filter((p) => p.active && !profiles.has(p.id))
   const editable = period.payroll_status === 'draft'
-  const opts = ssoMonthOptions(period.end_date, period.pay_date ?? period.end_date)
   const sum = (emp: string) => totals((linesBy.get(emp) ?? []).map((l) => ({ item_code: l.item_code, amount: toSatang(l.amount) })), itemMap)
   const grand = roster.reduce((t, e) => { const s = sum(e); return { inc: t.inc + s.income, ded: t.ded + s.deduction, net: t.net + s.net } }, { inc: 0, ded: 0, net: 0 })
 
@@ -81,19 +80,16 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
         <p className="muted small">รอบทำงาน {dateText(period.start_date)} – {dateText(period.end_date)} · วันที่จ่าย {period.pay_date ? dateText(period.pay_date) : '—'}
           {round ? ` · งวดนี้จ่ายเบี้ยขยันรอบ ${round.slice(0, 7)}` : ' · งวดนี้ไม่จ่ายเบี้ยขยัน'}</p>
         <div className="row">
-          <label>เดือนประกันสังคมของงวดนี้
-            <select value={period.sso_month ?? ''} disabled={!editable || busy}
-              onChange={(e) => run('บันทึกเดือนประกันสังคมแล้ว (ยังไม่ยืนยัน)', () => supabase.rpc('set_period_sso_month', { p_period_id: period.id, p_month: e.target.value || null, p_confirmed: false }))}>
-              <option value="">— เลือก —</option>
-              <option value={opts.byPayDate}>{opts.byPayDate.slice(0, 7)} ตามเดือนวันจ่าย (ข้อเสนอตาม ม.47)</option>
-              {opts.byCutoff !== opts.byPayDate && <option value={opts.byCutoff}>{opts.byCutoff.slice(0, 7)} ตามเดือนรอบตัด (วิธีในไฟล์ 11-69 ปัจจุบัน)</option>}
-            </select>
-          </label>
-          <label className="check"><input type="checkbox" checked={period.sso_month_confirmed} disabled={!editable || busy || !period.sso_month}
-            onChange={(e) => run(e.target.checked ? 'ยืนยันเดือนประกันสังคมแล้ว' : 'ยกเลิกการยืนยัน', () => supabase.rpc('set_period_sso_month', { p_period_id: period.id, p_month: period.sso_month, p_confirmed: e.target.checked }))} />
-            ยืนยันเดือนประกันสังคม (บัญชีตรวจแล้ว)</label>
+          <span>เดือนประกันสังคม <b>{(period.sso_month ?? companySsoMonth(period.end_date)).slice(0, 7)}</b> (ตามรอบบริษัท: เดือนที่งวดสิ้นสุด)
+            · ส่งบัญชีภายใน {period.sso_report_due ? dateText(period.sso_report_due) : '—'} · ครบกำหนดนำส่ง สปส. {period.sso_remit_due ? dateText(period.sso_remit_due) : '—'}</span>
+          <label className="check"><input type="checkbox" checked={period.sso_month_confirmed} disabled={!editable || busy}
+            onChange={(e) => run(e.target.checked ? 'ยืนยันเดือนประกันสังคมแล้ว' : 'ยกเลิกการยืนยัน', () => supabase.rpc('set_period_sso_month', { p_period_id: period.id, p_month: period.sso_month ?? companySsoMonth(period.end_date), p_confirmed: e.target.checked }))} />
+            ยืนยันเดือนประกันสังคม</label>
         </div>
-        <p className="muted small">วิธีจับคู่งวด → เดือนประกันสังคมยังเป็นข้อเสนอรอตรวจ ระบบเก็บรอบทำงาน วันจ่าย และเดือนประกันสังคมแยกกัน และหักเฉพาะส่วนที่ยังไม่ได้หักในเดือนเดียวกัน</p>
+        {period.pay_date && payDateMonth(period.pay_date) !== (period.sso_month ?? companySsoMonth(period.end_date)) && (
+          <p className="warn small">ข้อสังเกตรอตรวจ: งวดนี้จ่ายในเดือน {period.pay_date.slice(0, 7)} แต่รายงานในเดือนประกันสังคม {(period.sso_month ?? '').slice(0, 7)} ตามรอบบริษัท ม.47 ผูกการหักกับการจ่ายค่าจ้าง (ระบบคงรอบบริษัท ไม่เปลี่ยนเอง)</p>
+        )}
+        <p className="muted small">ระบบเก็บรอบทำงาน วันจ่าย เดือนประกันสังคม และวันครบกำหนดแยกกัน และหักเฉพาะส่วนที่ยังไม่ได้หักในเดือนเดียวกัน (ไม่ถือว่าทุกคนต้องหักครบ 875)</p>
       </section>
 
       {noProfile.length > 0 && <p className="warn card small">ยังไม่ตั้งค่าผู้รับเงิน {noProfile.length} คน: {noProfile.map((p) => p.employee_code).join(', ')} (ไปที่แท็บตั้งค่า)</p>}
@@ -216,11 +212,22 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
   const isGuard = profile.pay_group === 'security_guard'
 
   const ctxSso = data.sso.find((s) => s.employee_id === empId) as SsoContext | undefined
+  const w2 = base.formulas.find((f) => f.code === 'W2')
+  const rest = profile.rest_weekdays ?? [base.restDow]
+  let workDays = 0
+  for (let d = new Date(period.start_date + 'T00:00:00Z'); d.toISOString().slice(0, 10) <= period.end_date; d.setUTCDate(d.getUTCDate() + 1)) {
+    if (!rest.includes(d.getUTCDay())) workDays++
+  }
   const ctx = { formulas, normalHours: base.normalHours,
-    sso: period.sso_month ? { month: period.sso_month, prevBase: toSatang(ctxSso?.prev_base ?? 0), prevDeducted: toSatang(ctxSso?.prev_sso ?? 0) } : null }
+    sso: period.sso_month ? { month: period.sso_month, prevBase: toSatang(ctxSso?.prev_base ?? 0), prevDeducted: toSatang(ctxSso?.prev_sso ?? 0) } : null,
+    period: { start: period.start_date, end: period.end_date, payDate: period.pay_date, workHours: workDays * base.normalHours },
+    person: { hiredOn: person.hired_on, leftOn: person.left_on,
+      rateChangedInPeriod: base.rates.some((r) => r.employee_id === empId && r.effective_from > period.start_date && r.effective_from <= period.end_date) },
+    w2From: w2?.effective_from ?? null }
   const sugg: SuggestedLine[] = isGuard ? [] : suggestLines(profile, rate, inp, ctx)
   const cur = lines.map((l) => ({ item_code: l.item_code, amount: safeSatang(l.amount) }))
   const ssoSug = isGuard ? null : suggestSso(profile, cur.filter((l) => l.item_code !== 'SSO'), itemMap, ctx)
+  const fundSug = isGuard || profile.fund_mode !== 'member' ? [] : suggestFund(cur, itemMap, period.pay_date ?? period.end_date)
   const t = totals(cur, itemMap)
   const ytd = data.ytd.find((y) => y.employee_id === empId) as Ytd | undefined
   const prevPeriod = base.periods.filter((p) => p.end_date < period.start_date).sort((a, b) => b.end_date.localeCompare(a.end_date))[0]
@@ -273,7 +280,7 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
         <>
           <h3>ค่าแนะนำจากสูตร</h3>
           <table className="slip"><tbody>
-            {[...sugg, ...(ssoSug ? [ssoSug] : [])].map((s, i) => (
+            {[...sugg, ...(ssoSug ? [ssoSug] : []), ...fundSug].map((s, i) => (
               <tr key={i}>
                 <td>{itemMap.get(s.item_code)?.name} <span className="muted small">{s.formula_code}{s.quantity !== null ? ` · ${s.quantity} × ${s.rate ?? ''}` : ''}</span>
                   {s.note && <div className="muted small">{s.note}</div>}</td>
@@ -353,7 +360,7 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
 
 function pick(r: InputRow): Inputs {
   return { days_worked: r.days_worked, paid_holiday_days: r.paid_holiday_days, paid_leave_days: r.paid_leave_days, unpaid_days: r.unpaid_days,
-    ot_hours: r.ot_hours, holiday_work_hours: r.holiday_work_hours, holiday_ot_hours: r.holiday_ot_hours }
+    unpaid_leave_hours: r.unpaid_leave_hours, ot_hours: r.ot_hours, holiday_work_hours: r.holiday_work_hours, holiday_ot_hours: r.holiday_ot_hours }
 }
 function safeSatang(s: string): number {
   try { return toSatang(s) } catch { return 0 }

@@ -4,7 +4,7 @@ import type { FormulaStatus, PayItem, Profile, Rate } from './worksheet'
 
 export type Period = {
   id: string; name: string; start_date: string; end_date: string; pay_date: string | null; status: 'draft' | 'published'
-  sso_month: string | null; sso_month_confirmed: boolean; payroll_status: 'draft' | 'reviewed' | 'closed' | 'paid'
+  sso_month: string | null; sso_month_confirmed: boolean; sso_report_due: string | null; sso_remit_due: string | null; payroll_status: 'draft' | 'reviewed' | 'closed' | 'paid'
 }
 export type PayPerson = { id: string; employee_code: string; full_name: string; department: string | null; active: boolean; hired_on: string | null; left_on: string | null }
 export type ProfileRow = Profile & {
@@ -16,9 +16,9 @@ export type RateRow = Rate & {
   id: string; employee_id: string; effective_from: string; dirty_amount: number | null; position_amount: number | null
   safety_amount: number | null; extras_total_w: number | null; tuv_basis: string; source: string | null
 }
-export type Formula = { code: string; title: string; status: FormulaStatus; legal_source: string | null; note: string | null; enabled_note: string | null }
+export type Formula = { code: string; title: string; status: FormulaStatus; legal_source: string | null; note: string | null; enabled_note: string | null; effective_from: string | null }
 export type InputRow = {
-  employee_id: string; days_worked: number; paid_holiday_days: number; paid_leave_days: number; unpaid_days: number
+  employee_id: string; days_worked: number; paid_holiday_days: number; paid_leave_days: number; unpaid_days: number; unpaid_leave_hours: number
   ot_hours: number; holiday_work_hours: number; holiday_ot_hours: number; attendance_checked: boolean; note: string | null
 }
 export type LineRow = {
@@ -117,7 +117,7 @@ export async function loadDiligence(roundMonth?: string) {
 /** PostgREST returns numeric as string; turn numeric-looking fields into numbers. */
 const NUMERIC = new Set(['monthly_salary', 'daily_wage', 'allowance_per_day', 'skill_per_day', 'dirty_amount', 'position_amount',
   'safety_amount', 'extras_total_w', 'days_worked', 'paid_holiday_days', 'paid_leave_days', 'unpaid_days', 'ot_hours',
-  'holiday_work_hours', 'holiday_ot_hours', 'quantity', 'rate', 'amount', 'net_due', 'paid_amount', 'difference', 'prev_base',
+  'holiday_work_hours', 'holiday_ot_hours', 'unpaid_leave_hours', 'sso_base', 'fund_base', 'fund_employee', 'fund_employer', 'employee_total', 'employer_total', 'quantity', 'rate', 'amount', 'net_due', 'paid_amount', 'difference', 'prev_base',
   'prev_sso', 'income', 'sso', 'tax', 'fund_employee', 'principal', 'installment_amount', 'balance'])
 export function numify<T>(r: T): T {
   const o = { ...(r as Record<string, unknown>) }
@@ -138,3 +138,27 @@ export const FORMULA_STATUS: Record<FormulaStatus, string> = {
   enabled: 'เปิดใช้กับเงินจริง', needs_confirmation: 'รอยืนยัน (แสดงค่าแนะนำ ต้องกรอกเอง)', pending: 'รอตรวจเงื่อนไข',
 }
 export const FLAG: Record<string, string> = { yes: 'ใช่', no: 'ไม่', pending: 'รอตรวจเงื่อนไข' }
+
+export type SsoReportRow = { sso_month: string; sso_report_due: string; sso_remit_due: string; employee_id: string; period_id: string
+  period_name: string; start_date: string; end_date: string; pay_date: string | null; payroll_status: string; period_no: number | null
+  sso_base: number; sso: number }
+export type FundReportRow = { deduction_month: string; remit_due: string; employee_id: string; period_id: string; period_name: string
+  pay_date: string | null; payroll_status: string; fund_base: number; fund_employee: number; fund_employer: number }
+export type FundRemittance = { id: string; deduction_month: string; due_date: string; employee_total: number; employer_total: number
+  remitted_on: string | null; reference: string | null; note: string | null }
+
+export async function loadReports(month: string) {
+  const year = month.slice(0, 4)
+  const [sso, fund, fundYear, rem] = await Promise.all([
+    supabase.from('sso_period_report').select('*').eq('sso_month', month),
+    supabase.from('fund_period_report').select('*').eq('deduction_month', month),
+    supabase.from('fund_period_report').select('employee_id, fund_employee, fund_employer, payroll_status').gte('deduction_month', `${year}-01-01`).lte('deduction_month', month),
+    supabase.from('fund_remittances').select('*').order('deduction_month', { ascending: false }),
+  ])
+  return {
+    sso: (must(sso) as SsoReportRow[]).map(numify),
+    fund: (must(fund) as FundReportRow[]).map(numify),
+    fundYear: (must(fundYear) as FundReportRow[]).map(numify),
+    remittances: (must(rem) as FundRemittance[]).map(numify),
+  }
+}
