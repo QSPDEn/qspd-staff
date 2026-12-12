@@ -262,6 +262,11 @@ select pg_temp.eq((select sum(sso) from staff.sso_period_report where employee_i
 select pg_temp.eq((select prev_sso from staff.payroll_sso_context((select p1 from ids)) where employee_id = (select e1 from ids)),
   750::numeric, 'period 1 sees what period 2 of the same SSO month deducted');
 
+-- (CI runs this after the integration tests on the same database: keep other test periods out of this month)
+reset role;
+update staff.pay_periods set company_report_month = null, company_report_month_confirmed = false
+where company_report_month = '2026-11-01' and id not in (select unnest(array[p1, p2, p3]) from ids);
+set role authenticated;
 -- Filing report of a company month is BLOCKED until the accountant confirms the statutory month of every period
 select pg_temp.expect_error($$select staff.confirm_sso_filing('2026-11-01', 'ส่งบัญชีแล้ว')$$, 'ยังไม่ยืนยันเดือนนำส่ง');
 select pg_temp.expect_error(format($$select staff.set_statutory_sso_month(%L, '2026-12-01', '')$$, (select p2 from ids)), 'บัญชียืนยัน');
