@@ -95,6 +95,20 @@ select pg_temp.eq((select suggested_amount || '/' || amount || ' ' || evidence_r
   from staff.payroll_lines where period_id = (select p2 from ids) and employee_id = (select g1 from ids)),
   '7400.00/7500.00 ใบลงเวลา รปภ. 11-25 พ.ย. แผ่นที่ 1 true', 'suggested kept apart from approved; reviewer, time, evidence stored');
 
+-- Server-side check of calc lines and register-only items (review of c2f789e)
+select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{}',
+  '[{"item_code":"DILIGENCE","source":"calc","formula_code":"DILIGENCE","amount":1000}]')$$, (select p2 from ids), (select e1 from ids)), 'ต้องดึงจากทะเบียน');
+select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{}',
+  '[{"item_code":"DILIGENCE","source":"manual","amount":1000,"review_reason":"ใส่เองเพื่อทดสอบ","evidence_ref":"x1"}]')$$, (select p2 from ids), (select e1 from ids)), 'ต้องดึงจากทะเบียน');
+select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{}',
+  '[{"item_code":"WAGE_MONTHLY","source":"calc","formula_code":"W1","quantity":0.5,"rate":30000,"amount":16000}]')$$, (select p2 from ids), (select e1 from ids)), 'ไม่ตรงกับที่ระบบคำนวณ');
+select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{"days_worked":10}',
+  '[{"item_code":"ALLOWANCE","source":"calc","formula_code":"R_DAY","quantity":13,"rate":50,"amount":650}]')$$, (select p2 from ids), (select e1 from ids)), 'ระบบได้ 500');
+select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{}',
+  '[{"item_code":"WAGE_MONTHLY","source":"calc","formula_code":"W1","amount":15000}]')$$, (select p2 from ids), (select e2 from ids)), 'ยังไม่มีอัตรา');
+select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{"unpaid_leave_hours":4}',
+  '[{"item_code":"WAGE_MONTHLY","source":"calc","formula_code":"W1","amount":15000}]')$$, (select p2 from ids), (select e1 from ids)), 'ใช้ W2');
+
 -- Loans / advances --------------------------------------------------------------------
 insert into staff.loans (contract_no, employee_id, principal, installment_amount, installments, consent_note, approved_on)
 select 'L-001', e1, 3000, 1000, 3, 'หนังสือยินยอมหักเงินลงวันที่ 1 พ.ย. 2569', '2026-11-01' from ids;
@@ -169,6 +183,10 @@ select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, 
   (select p3 from ids), (select e1 from ids), (select id from staff.loans where contract_no = 'L-001')), 'เกินยอดคงเหลือ');
 select pg_temp.expect_error(format($$select staff.save_payroll_employee(%L, %L, '{}',
   '[{"item_code":"FUND_EMPLOYEE","source":"manual","amount":10}]')$$, (select p3 from ids), (select e1 from ids)), 'กองทุน');
+
+-- A cash repayment may not eat into an amount already reserved on an unpaid payroll line
+select pg_temp.expect_error($$select staff.record_debt_entry('loan', (select id from staff.loans where contract_no = 'L-001'),
+  'cash_repayment', 2500, 'คืนเงินสด')$$, 'ยอดที่จองหัก');
 
 -- Review is BLOCKED while anything required is open (company report month, attendance check of the guard)
 select pg_temp.eq((select string_agg(code || coalesce(':' || employee_code, ''), ',' order by sort, employee_code)

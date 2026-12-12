@@ -805,18 +805,28 @@ returns void language sql security definer set search_path = '' as $$
   values (p_period, p_employee, p_action, p_note, p_data)
 $$;
 
+-- Transaction-scoped lock per register entry (loan / advance / snack purchase) or per diligence round.
+-- Every path that reserves (save), cuts (confirm payment), restores (reversal) or repays the same debt takes
+-- this lock BEFORE reading the balance, so two requests can never both pass on the same old balance.
+create function staff.lock_register(p_key text) returns void
+language plpgsql volatile set search_path = '' as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('staff.register:' || p_key, 0));
+end
+$$;
+
 -- Amount of a register entry already put on lines of OTHER periods whose payment is not yet confirmed.
 create function staff.register_pending(p_register uuid, p_except_period uuid) returns numeric
 language sql stable security definer set search_path = '' as $$
   select coalesce(sum(l.amount), 0) from staff.payroll_lines l
-  where l.register_id = p_register and l.period_id <> p_except_period
+  where l.register_id = p_register and l.period_id is distinct from p_except_period
     and not exists (select 1 from staff.payroll_payments p where p.period_id = l.period_id
                     and p.employee_id = l.employee_id and p.status = 'paid')
 $$;
 
 create function staff.check_register_line(p_kind text, p_register uuid, p_employee uuid, p_period staff.pay_periods,
                                           p_amount numeric) returns void
-language plpgsql stable security definer set search_path = '' as $$
+language plpgsql volatile security definer set search_path = '' as $$
 declare
   v_emp uuid;
   v_bal numeric;
@@ -835,6 +845,13 @@ begin
   end if;
   if v_emp is null or v_emp <> p_employee then
     raise exception 'รายการทะเบียนนี้ไม่ใช่ของพนักงานคนนี้';
+  end if;
+  -- Lock first; the reads below run as new statements and see what a concurrent request committed.
+  if p_kind = 'diligence' then
+    perform staff.lock_register('diligence:' || v_res.employee_id || ':' || v_res.round_month);
+    select * into v_res from staff.diligence_results where id = p_register;
+  else
+    perform staff.lock_register(p_register::text);
   end if;
 
   if p_kind = 'diligence' then
@@ -859,6 +876,47 @@ begin
 end
 $$;
 
+-- Server-side recomputation of an enabled formula from the saved units and the rate sheet. A 'calc' line is
+-- accepted only when its amount equals this; formulas without a server check here cannot be saved as 'calc'.
+create function staff.expected_calc_amount(p_formula text, p_period staff.pay_periods, p_employee uuid, p_basis text)
+returns numeric
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  r staff.pay_rates;
+  i staff.payroll_inputs;
+  e staff.employees;
+  h numeric;
+begin
+  select * into r from staff.pay_rates where employee_id = p_employee and effective_from <= p_period.end_date
+  order by effective_from desc limit 1;
+  if not found then raise exception 'ยังไม่มีอัตราจากชีตฐานเงินเดือนที่มีผลในงวดนี้ ตรวจยอดสูตรไม่ได้'; end if;
+  select * into i from staff.payroll_inputs where period_id = p_period.id and employee_id = p_employee;
+  select * into e from staff.employees where id = p_employee;
+  select normal_hours_per_day into h from staff.settings limit 1;
+  if p_formula in ('W1', 'W2') then
+    if p_basis <> 'monthly' or r.monthly_salary is null then
+      raise exception 'สูตร % ใช้ได้เฉพาะพนักงานรายเดือนที่มีเงินเดือนในชีต', p_formula;
+    end if;
+    if (e.hired_on > p_period.start_date and e.hired_on <= p_period.end_date)
+       or (e.left_on >= p_period.start_date and e.left_on < p_period.end_date)
+       or exists (select 1 from staff.pay_rates x where x.employee_id = p_employee
+                  and x.effective_from > p_period.start_date and x.effective_from <= p_period.end_date) then
+      raise exception 'เข้า/ออก/เปลี่ยนเงินเดือนกลางงวด ใช้ W4 (กรอกยอดที่ตรวจแล้ว) ไม่ใช้ %', p_formula using errcode = '42501';
+    end if;
+    if p_formula = 'W1' then
+      if coalesce(i.unpaid_leave_hours, 0) > 0 then raise exception 'มีชั่วโมงลาไม่รับค่าจ้าง ใช้ W2 ไม่ใช่ W1'; end if;
+      return round(r.monthly_salary / 2, 2);
+    end if;
+    return greatest(0, round(r.monthly_salary / 2, 2) - round(r.monthly_salary / 30 / h * coalesce(i.unpaid_leave_hours, 0), 2));
+  elsif p_formula = 'R_DAY' then
+    return round(coalesce(r.allowance_per_day, 0) * coalesce(i.days_worked, 0), 2);
+  elsif p_formula = 'S_DAY' then
+    return round(coalesce(r.skill_per_day, 0) * coalesce(i.days_worked, 0), 2);
+  end if;
+  return null;
+end
+$$;
+
 -- Saves one employee's units and lines of a DRAFT period (replaces that employee's lines).
 -- p_lines: [{item_code, source: calc|manual|register, formula_code?, quantity?, rate?, amount, register_id?, note?}]
 create function staff.save_payroll_employee(p_period_id uuid, p_employee_id uuid, p_inputs jsonb, p_lines jsonb)
@@ -880,6 +938,7 @@ declare
   v_evid    text;
   v_olds    jsonb;
   v_hit     int;
+  v_exp     numeric;
   v_rby     uuid;
   v_rat     timestamptz;
 begin
@@ -932,6 +991,9 @@ begin
     if v_amt = 0 and v_src <> 'register' then continue; end if;
 
     if v_src = 'calc' then
+      if v_item.register_kind is not null then
+        raise exception '% ต้องดึงจากทะเบียน/ผลประเมินเท่านั้น ห้ามส่งเป็นยอดสูตร', v_item.name using errcode = '42501';
+      end if;
       if v_prof.pay_group = 'security_guard' then
         raise exception 'รปภ. ใช้ได้เฉพาะยอดที่ตรวจแล้ว (รอตรวจสูตรเฉพาะ รปภ.) ห้ามใช้สูตรพนักงานทั่วไป' using errcode = '42501';
       end if;
@@ -951,6 +1013,14 @@ begin
       if v_formula in ('O1', 'D1', 'D2', 'O2')
          and not (staff.formula_enabled('H1') or staff.formula_enabled('H2')) then
         raise exception 'ต้องเปิดใช้สูตรอัตราต่อชั่วโมง (H1/H2) ก่อนคำนวณ OT' using errcode = '42501';
+      end if;
+      v_exp := staff.expected_calc_amount(v_formula, v_period, p_employee_id, v_prof.pay_basis);
+      if v_exp is null then
+        raise exception 'สูตร % ยังไม่มีการตรวจยอดฝั่งฐานข้อมูล ให้กรอกยอดที่ตรวจแล้วแทน', v_formula using errcode = '42501';
+      end if;
+      if v_exp <> v_amt then
+        raise exception 'ยอดสูตร % ของ % ไม่ตรงกับที่ระบบคำนวณ (ส่งมา % ระบบได้ %)', v_formula, v_item.name, v_amt, v_exp
+          using errcode = '23514';
       end if;
     elsif v_src = 'register' then
       if v_item.register_kind is null then raise exception '% ไม่ใช่รายการจากทะเบียน', v_item.name; end if;
@@ -1282,7 +1352,11 @@ begin
           nullif(trim(p_difference_note), ''))
   returning * into v_pay;
 
-  -- Debts are cut only now.
+  -- Debts are cut only now. Lock every debt of this payment first, in a fixed order (no deadlock), then read balances.
+  perform staff.lock_register(x.register_id::text)
+  from (select distinct pl.register_id from staff.payroll_lines pl join staff.pay_items it on it.code = pl.item_code
+        where pl.period_id = p_period_id and pl.employee_id = p_employee_id
+          and it.register_kind in ('loan', 'advance', 'snack') order by pl.register_id) x;
   for l in select pl.*, it.register_kind from staff.payroll_lines pl join staff.pay_items it on it.code = pl.item_code
            where pl.period_id = p_period_id and pl.employee_id = p_employee_id
              and it.register_kind in ('loan', 'advance', 'snack') loop
@@ -1321,6 +1395,8 @@ begin
   if length(trim(coalesce(p_reason, ''))) < 5 then raise exception 'ต้องระบุเหตุผลอย่างน้อย 5 ตัวอักษร'; end if;
   update staff.payroll_payments set status = 'reversed', reversed_at = now(), reversal_reason = trim(p_reason)
   where id = p_payment_id returning * into v_pay;
+  perform staff.lock_register(x.ref_id::text)
+  from (select distinct ref_id from staff.debt_ledger where payment_id = p_payment_id and entry = 'deduction' order by ref_id) x;
   for d in select * from staff.debt_ledger where payment_id = p_payment_id and entry = 'deduction' loop
     insert into staff.debt_ledger (kind, employee_id, ref_id, entry, amount, payment_id, reverses, note)
     values (d.kind, d.employee_id, d.ref_id, 'reversal', -d.amount, p_payment_id, d.id, 'ยกเลิกการจ่าย: ' || trim(p_reason));
@@ -1348,10 +1424,14 @@ begin
   elsif p_kind = 'snack' then select employee_id into v_emp from staff.snack_purchases where id = p_ref_id;
   end if;
   if v_emp is null then raise exception 'ไม่พบรายการทะเบียน'; end if;
-  perform 1 from staff.debt_ledger where kind = p_kind and ref_id = p_ref_id for update;
+  perform staff.lock_register(p_ref_id::text);
   v_amt := case when p_entry = 'cash_repayment' then -abs(p_amount) else p_amount end;
   if v_amt = 0 then raise exception 'ยอดต้องไม่เป็นศูนย์'; end if;
   if staff.debt_balance(p_kind, p_ref_id) + v_amt < 0 then raise exception 'ยอดคงเหลือจะติดลบ'; end if;
+  -- Amounts already reserved on unpaid payroll lines must stay covered.
+  if staff.debt_balance(p_kind, p_ref_id) + v_amt < staff.register_pending(p_ref_id, null) then
+    raise exception 'ยอดคงเหลือจะน้อยกว่ายอดที่จองหักในงวดที่ยังไม่ยืนยันจ่าย (%)', staff.register_pending(p_ref_id, null);
+  end if;
   insert into staff.debt_ledger (kind, employee_id, ref_id, entry, amount, note)
   values (p_kind, v_emp, p_ref_id, p_entry, v_amt, trim(p_note)) returning * into v;
   return v;

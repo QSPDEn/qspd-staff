@@ -89,6 +89,13 @@ describe.skipIf(!url || !serviceKey)('payroll worksheet', () => {
     const gl = await P.ppay.client.from('payroll_lines').select('amount, suggested_amount, review_reason, evidence_ref, reviewed_at').eq('period_id', periodId).eq('employee_id', P.pgrd.employeeId).single()
     expect(gl.data).toMatchObject({ amount: 7500, suggested_amount: 7400, evidence_ref: 'TS-G-01' })
     expect(gl.data!.reviewed_at).not.toBeNull()
+    // Diligence only from the evaluation register; calc amounts are recomputed by the database.
+    const dil = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pemp.employeeId, p_inputs: {},
+      p_lines: [{ item_code: 'DILIGENCE', source: 'calc', formula_code: 'DILIGENCE', amount: 1000 }] })
+    expect(dil.error?.message).toContain('ต้องดึงจากทะเบียน')
+    const wrong = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pemp.employeeId, p_inputs: {},
+      p_lines: [{ item_code: 'WAGE_MONTHLY', source: 'calc', formula_code: 'W1', amount: 20000 }] })
+    expect(wrong.error?.message).toContain('ไม่ตรงกับที่ระบบคำนวณ')
     const ok = await P.ppay.client.rpc('save_payroll_employee', { p_period_id: periodId, p_employee_id: P.pemp.employeeId, p_inputs: { days_worked: 13 },
       p_lines: [
         { item_code: 'WAGE_MONTHLY', source: 'calc', formula_code: 'W1', quantity: 0.5, rate: 30000, amount: 15000 },
