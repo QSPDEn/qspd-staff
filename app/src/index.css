@@ -68,3 +68,10 @@ table.slip th { position: static; text-align: left; }
 table.slip tr.total td { font-weight: 600; border-top: 2px solid var(--line); }
 table.slip tr.net td { font-weight: 700; font-size: 1.1rem; color: var(--ok); background: #e8f3ec; }
 .slip-preview { background: #fff; max-height: 92vh; }
+
+/* Payroll worksheet: list + side panel */
+.sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 1000px) { .sheet { grid-template-columns: minmax(0, 1fr) 460px; } }
+.sheet .panel { align-self: start; position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow-y: auto; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+tr.selected td { background: #eef4ff; }
