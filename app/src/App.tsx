@@ -4,6 +4,7 @@ import { configMissing } from './lib/supabase'
 import { AttendancePage } from './pages/admin/AttendancePage'
 import { EmployeesPage } from './pages/admin/EmployeesPage'
 import { PayrollPage } from './pages/admin/PayrollPage'
+import { PayrollWorkPage } from './pages/admin/payroll/PayrollWorkPage'
 import { SettingsPage } from './pages/admin/SettingsPage'
 import { SitesPage } from './pages/admin/SitesPage'
 import { ClockPage } from './pages/ClockPage'
@@ -42,7 +43,8 @@ function Shell() {
         {canSeeTeam(employee) && <NavLink to="/admin/attendance">ทีม</NavLink>}
         {isHr(employee) && <NavLink to="/admin/employees">พนักงาน</NavLink>}
         {isHr(employee) && <NavLink to="/admin/sites">สถานที่</NavLink>}
-        {isPayroll(employee) && <NavLink to="/admin/payroll">เงินเดือน</NavLink>}
+        {isPayroll(employee) && <NavLink to="/admin/payroll-sheet">คิดเงินเดือน</NavLink>}
+        {isPayroll(employee) && <NavLink to="/admin/payroll">สลิป</NavLink>}
         {isHr(employee) && <NavLink to="/admin/settings">ตั้งค่า</NavLink>}
         <NavLink to="/me">ฉัน</NavLink>
       </nav>
@@ -52,6 +54,7 @@ function Shell() {
         <Route path="/me" element={<ProfilePage />} />
         <Route path="/payslips" element={<PayslipsPage />} />
         {isPayroll(employee) && <Route path="/admin/payroll" element={<PayrollPage />} />}
+        {isPayroll(employee) && <Route path="/admin/payroll-sheet" element={<PayrollWorkPage />} />}
         {canSeeTeam(employee) && <Route path="/admin/attendance" element={<AttendancePage />} />}
         {isHr(employee) && <Route path="/admin/employees" element={<EmployeesPage />} />}
         {isHr(employee) && <Route path="/admin/sites" element={<SitesPage />} />}

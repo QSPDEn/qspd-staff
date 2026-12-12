@@ -69,3 +69,7 @@ jobs:
         run: |
           eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=')"
           SUPABASE_URL="$API_URL" SUPABASE_ANON_KEY="$ANON_KEY" SUPABASE_SERVICE_KEY="$SERVICE_ROLE_KEY" npm run test:integration
+      - name: Payroll SQL checks (one transaction, rolled back)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -f supabase/tests/payroll_worksheet_test.sql
+      - name: Payroll concurrency checks (two real sessions on the same debt)
+        run: DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres" bash supabase/tests/payroll_concurrency_test.sh
