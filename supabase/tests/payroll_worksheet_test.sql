@@ -65,8 +65,8 @@ insert into staff.pay_periods (name, period_type, start_date, end_date, pay_date
 values ('WEEK2 11-25 พ.ย. 2569', 'custom', '2026-11-11', '2026-11-25', '2026-12-01'),
        ('WEEK1 26 พ.ย.-10 ธ.ค. 2569', 'custom', '2026-11-26', '2026-12-10', '2026-12-16');
 create temp table ids2 as select
-  (select id from staff.pay_periods where start_date = '2026-11-11') as p2,
-  (select id from staff.pay_periods where start_date = '2026-11-26') as p3;
+  (select id from staff.pay_periods where start_date = '2026-11-11' and name = 'WEEK2 11-25 พ.ย. 2569') as p2,
+  (select id from staff.pay_periods where start_date = '2026-11-26' and name = 'WEEK1 26 พ.ย.-10 ธ.ค. 2569') as p3;
 reset role;
 alter table ids add column p2 uuid, add column p3 uuid;
 update ids set p2 = (select p2 from ids2), p3 = (select p3 from ids2);
