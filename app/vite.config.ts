@@ -31,7 +31,7 @@ export default defineConfig({
       workbox: {
         // Cache only the app shell. Supabase API calls and selfies are never cached on the phone.
         navigateFallback: '/index.html',
-        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest,woff2}'],
         // The face engine (about 1.5 MB) is for the kiosk only; employees' phones never pre-download it.
         globIgnores: ['**/human.esm-*.js', 'face-models/**'],
         runtimeCaching: [],

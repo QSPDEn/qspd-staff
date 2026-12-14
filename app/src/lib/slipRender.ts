@@ -6,7 +6,22 @@ export type SlipPerson = { employee_code: string; full_name: string; department:
 // A4 at 150 dpi. Text is drawn by the browser, so Thai vowels and tone marks are shaped correctly.
 const W = 1240
 const H = 1754
-const FONT = '"Sarabun","Noto Sans Thai","Leelawadee UI","Tahoma",sans-serif'
+// Same self-hosted font as the rest of the app (src/fonts.ts ships 400/500/600 only), so the slip looks the
+// same on every computer. The others are only used if the bundled font cannot be loaded.
+const FONT = '"Noto Sans Thai","Leelawadee UI","Tahoma",sans-serif'
+const WEIGHTS = [400, 600] as const
+
+// A canvas does not download web fonts by itself: text drawn before the font has loaded silently uses the
+// fallback. Request every weight the slip uses, for both the Thai and the Latin/digit files, as soon as this
+// module is imported, and wait for it before drawing a PDF.
+const SAMPLE = 'สลิปเงินเดือน ก่ำ ฤทธิ์ 0123456789 ,.-/ ABC abc'
+let fontsReady: Promise<unknown> | null = null
+export function slipFontsReady(): Promise<unknown> {
+  if (typeof document === 'undefined' || !document.fonts) return Promise.resolve()
+  fontsReady ??= Promise.all(WEIGHTS.map((w) => document.fonts.load(`${w} 26px "Noto Sans Thai"`, SAMPLE))).catch(() => undefined)
+  return fontsReady
+}
+slipFontsReady()
 
 const thDate = (iso: string | null) =>
   iso ? new Intl.DateTimeFormat('th-TH', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(`${iso}T00:00:00Z`)) : '-'
@@ -33,8 +48,8 @@ export function drawSlip(canvas: HTMLCanvasElement, company: string, period: Pay
   const L = 90
   const R = W - 90
   let y = 130
-  text(company, L, y, 44, 700)
-  text('สลิปเงินเดือน / ใบแจ้งรายได้', R, y, 34, 700, 'right')
+  text(company, L, y, 44, 600)
+  text('สลิปเงินเดือน / ใบแจ้งรายได้', R, y, 34, 600, 'right')
   y += 50
   text(period.name, R, y, 26, 400, 'right', '#444')
   y += 30
@@ -57,9 +72,9 @@ export function drawSlip(canvas: HTMLCanvasElement, company: string, period: Pay
   const mid = W / 2
   c.fillStyle = '#eef2f6'
   c.fillRect(L, y - 38, R - L, 56)
-  text('รายได้', L + 16, y, 28, 700)
+  text('รายได้', L + 16, y, 28, 600)
   text('จำนวนเงิน (บาท)', mid - 20, y, 24, 600, 'right')
-  text('รายการหัก', mid + 20, y, 28, 700)
+  text('รายการหัก', mid + 20, y, 28, 600)
   text('จำนวนเงิน (บาท)', R - 16, y, 24, 600, 'right')
   y += 30
   const rowsY = y
@@ -79,18 +94,18 @@ export function drawSlip(canvas: HTMLCanvasElement, company: string, period: Pay
   line(L, y - 20, R, y - 20, 1, '#999')
   line(mid, rowsY - 68, mid, y + 40, 1, '#999')
   y += 22
-  text('รวมรายได้', L + 16, y, 28, 700)
-  text(baht(s.total_income), mid - 20, y, 28, 700, 'right')
-  text('รวมรายการหัก', mid + 20, y, 28, 700)
-  text(baht(s.total_deduction), R - 16, y, 28, 700, 'right')
+  text('รวมรายได้', L + 16, y, 28, 600)
+  text(baht(s.total_income), mid - 20, y, 28, 600, 'right')
+  text('รวมรายการหัก', mid + 20, y, 28, 600)
+  text(baht(s.total_deduction), R - 16, y, 28, 600, 'right')
   y += 40
   line(L, y, R, y, 3)
 
   y += 90
   c.fillStyle = '#e8f3ec'
   c.fillRect(L, y - 60, R - L, 90)
-  text('รับสุทธิ', L + 24, y, 40, 700, 'left', '#0b5132')
-  text(`${baht(s.net_pay)} บาท`, R - 24, y, 44, 700, 'right', '#0b5132')
+  text('รับสุทธิ', L + 24, y, 40, 600, 'left', '#0b5132')
+  text(`${baht(s.net_pay)} บาท`, R - 24, y, 44, 600, 'right', '#0b5132')
 
   y += 90
   if (s.note) { text(`หมายเหตุ: ${s.note}`, L, y, 24, 400, 'left', '#333'); y += 40 }
@@ -104,6 +119,7 @@ export function drawSlip(canvas: HTMLCanvasElement, company: string, period: Pay
 }
 
 export async function slipPdf(company: string, period: PayPeriod, person: SlipPerson, s: Payslip): Promise<Blob> {
+  await slipFontsReady()
   const canvas = document.createElement('canvas')
   drawSlip(canvas, company, period, person, s)
   const jpeg = await new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('สร้างรูปสลิปไม่ได้'))), 'image/jpeg', 0.92))
@@ -111,6 +127,7 @@ export async function slipPdf(company: string, period: PayPeriod, person: SlipPe
   return new Blob([bytes as BlobPart], { type: 'application/pdf' })
 }
 
+// Synchronous for the existing preview button; the fonts were requested when this module loaded with the app.
 export function slipPreviewUrl(company: string, period: PayPeriod, person: SlipPerson, s: Payslip): string {
   const canvas = document.createElement('canvas')
   drawSlip(canvas, company, period, person, s)
