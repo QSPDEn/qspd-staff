@@ -32,10 +32,20 @@ export function isNetworkError(e: { message?: string; code?: string } | null | u
   return /fetch|network|load failed|timed? ?out|offline|connection/i.test(e.message ?? '')
 }
 
+/** Why the server refused to approve a fallback request (kiosk_manual_requests.check_failed). */
+export const CHECK_FAILED_TEXT: Record<string, string> = {
+  employee_inactive: 'พนักงานไม่อยู่ในสถานะใช้งาน',
+  no_site: 'จุดลงเวลาของเครื่องถูกปิด',
+  low_accuracy: 'พิกัดตอนขอไม่แม่นพอ',
+  outside_area: 'ตอนขออยู่นอกพื้นที่ที่อนุญาต',
+  wrong_site: 'ไม่ใช่จุดลงเวลาของพนักงานคนนี้',
+}
+
 /** Thai text for refusals the kiosk can hit; anything else is shown as the server wrote it. */
 const SERVER_TEXT: [RegExp, string][] = [
   [/revoked or replaced after the scan/, 'ข้อมูลใบหน้าถูกถอนหรือเปลี่ยนหลังสแกน ยังไม่ได้บันทึกเวลา กรุณาสแกนใหม่หรือแจ้ง HR'],
   [/consent was revoked after the scan/, 'ความยินยอมใช้ใบหน้าถูกถอนหลังสแกน ยังไม่ได้บันทึกเวลา กรุณาใช้วิธีลงเวลาอื่น'],
+  [/no active supervisor/, 'เครื่องนี้ยังไม่มีผู้ดูแล ใช้งานไม่ได้ กรุณาแจ้ง HR'],
   [/employee is no longer active/, 'พนักงานไม่อยู่ในสถานะใช้งาน ยังไม่ได้บันทึกเวลา'],
   [/match expired/, 'หมดเวลายืนยัน กรุณาสแกนใหม่'],
   [/already used; scan again|no valid match/, 'ผลสแกนนี้ใช้ไม่ได้แล้ว กรุณาสแกนใหม่'],
@@ -55,7 +65,7 @@ async function call<T>(fn: string, args: Record<string, unknown>): Promise<Outco
 }
 
 export type KioskInfo = {
-  is_kiosk: boolean; kiosk_id?: string; name?: string; site_name?: string; enabled?: boolean
+  is_kiosk: boolean; kiosk_id?: string; name?: string; site_name?: string; supervisor_name?: string | null; enabled?: boolean
   model_id?: string; embedding_dims?: number; require_liveness?: boolean; server_time: string
 }
 

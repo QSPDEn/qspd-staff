@@ -84,13 +84,14 @@ async function clock(kiosk: Person, attemptId: string, extra: Record<string, unk
 
 describe.skipIf(!url || !serviceKey)('face kiosk prototype against local Supabase', () => {
   beforeAll(async () => {
-    for (const k of ['admin', 'hr', 'hr2', 'empA', 'empB', 'empL', 'kiosk', 'kiosk2']) await makeUser(k)
+    for (const k of ['admin', 'hr', 'hr2', 'empA', 'empB', 'empL', 'empW', 'empX', 'empP', 'empQ', 'sup', 'kiosk', 'kiosk2']) await makeUser(k)
     await addEmployee('admin', 'admin')
     await addEmployee('hr', 'hr')
     await addEmployee('hr2', 'hr')
     await addEmployee('empA', 'employee')
     await addEmployee('empB', 'employee')
     await addEmployee('empL', 'employee')
+    for (const k of ['empW', 'empX', 'empP', 'empQ', 'sup']) await addEmployee(k, 'employee')
     const site = await service.from('work_sites')
       .insert({ name: `Kiosk site ${run}`, latitude: SITE.lat, longitude: SITE.lng, radius_m: 150 }).select().single()
     if (site.error) throw site.error
@@ -103,14 +104,16 @@ describe.skipIf(!url || !serviceKey)('face kiosk prototype against local Supabas
   })
 
   it('only an admin registers a kiosk; a kiosk login is never an employee and sees no staff data', async () => {
-    const byHr = await p.hr.client.rpc('kiosk_register', { p_name: `K-${run}`, p_login_email: p.kiosk.email, p_site_id: siteId })
+    const noSup = await p.admin.client.rpc('kiosk_register', { p_name: `K-${run}`, p_login_email: p.kiosk.email, p_site_id: siteId, p_supervisor_id: null })
+    expect(noSup.error?.message).toMatch(/supervisor/)
+    const byHr = await p.hr.client.rpc('kiosk_register', { p_name: `K-${run}`, p_login_email: p.kiosk.email, p_site_id: siteId, p_supervisor_id: p.hr2.employeeId })
     expect(byHr.error?.message).toMatch(/only an admin/)
-    const empLogin = await p.admin.client.rpc('kiosk_register', { p_name: `KE-${run}`, p_login_email: p.empA.email, p_site_id: siteId })
+    const empLogin = await p.admin.client.rpc('kiosk_register', { p_name: `KE-${run}`, p_login_email: p.empA.email, p_site_id: siteId, p_supervisor_id: p.hr2.employeeId })
     expect(empLogin.error?.message).toMatch(/belongs to an employee/)
-    const ok = await p.admin.client.rpc('kiosk_register', { p_name: `K-${run}`, p_login_email: p.kiosk.email, p_site_id: siteId })
+    const ok = await p.admin.client.rpc('kiosk_register', { p_name: `K-${run}`, p_login_email: p.kiosk.email, p_site_id: siteId, p_supervisor_id: p.hr2.employeeId })
     expect(ok.error).toBeNull()
     kioskId = ok.data.id
-    const ok2 = await p.admin.client.rpc('kiosk_register', { p_name: `K2-${run}`, p_login_email: p.kiosk2.email, p_site_id: siteId })
+    const ok2 = await p.admin.client.rpc('kiosk_register', { p_name: `K2-${run}`, p_login_email: p.kiosk2.email, p_site_id: siteId, p_supervisor_id: p.sup.employeeId })
     expect(ok2.error).toBeNull()
 
     // A kiosk login cannot be linked to an employee afterwards.
@@ -122,7 +125,7 @@ describe.skipIf(!url || !serviceKey)('face kiosk prototype against local Supabas
       expect(r.data ?? []).toEqual([])
     }
     const who = await p.kiosk.client.rpc('kiosk_whoami')
-    expect(who.data).toMatchObject({ is_kiosk: true, name: `K-${run}`, enabled: false })
+    expect(who.data).toMatchObject({ is_kiosk: true, name: `K-${run}`, enabled: false, supervisor_name: 'Face hr2' })
     const hr = await p.kiosk.client.rpc('selfies_due', { p_limit: 5 })
     expect(hr.error?.message).toMatch(/only HR/)
   })
@@ -343,6 +346,87 @@ describe.skipIf(!url || !serviceKey)('face kiosk prototype against local Supabas
     expect(r.data).toMatchObject({ status: 'accepted', verify_method: 'selfie_gps', kiosk_id: null })
   })
 
+  it('device-reported liveness and quality are stored as unverified; a kiosk without an active supervisor stops', async () => {
+    const m = await identify(p.kiosk, faceB.sample(0.35, 81))
+    expect(m.data.result).toBe('matched')
+    const att = await service.from('kiosk_match_attempts').select('liveness, quality, supervisor_id').eq('id', m.data.attempt_id).single()
+    expect(att.data).toMatchObject({
+      liveness: { source: 'device', verified: false, reported: LIVE_OK },
+      quality: { source: 'device', verified: false, reported: QUALITY_OK },
+      supervisor_id: p.hr2.employeeId,
+    })
+    await p.kiosk.client.rpc('kiosk_cancel_match', { p_attempt_id: m.data.attempt_id, p_feedback: 'cancelled' })
+
+    // kiosk2 is supervised by "sup"; when sup is no longer active the kiosk refuses until HR names someone else.
+    expect((await identify(p.kiosk2, faceB.sample(0.35, 82))).error).toBeNull()
+    await service.from('employees').update({ active: false }).eq('id', p.sup.employeeId!)
+    const stopped = await identify(p.kiosk2, faceB.sample(0.35, 83))
+    expect(stopped.error?.message).toMatch(/no active supervisor/)
+    const k2 = await service.from('kiosk_devices').select('id').eq('name', `K2-${run}`).single()
+    const byEmp = await p.empA.client.rpc('kiosk_set_supervisor', { p_kiosk_id: k2.data!.id, p_supervisor_id: p.hr.employeeId, p_reason: 'shift change' })
+    expect(byEmp.error?.message).toMatch(/only HR/)
+    const toInactive = await p.hr.client.rpc('kiosk_set_supervisor', { p_kiosk_id: k2.data!.id, p_supervisor_id: p.sup.employeeId, p_reason: 'shift change' })
+    expect(toInactive.error?.message).toMatch(/active employee/)
+    const set = await p.hr.client.rpc('kiosk_set_supervisor', { p_kiosk_id: k2.data!.id, p_supervisor_id: p.hr.employeeId, p_reason: 'shift change' })
+    expect(set.error).toBeNull()
+    expect((await identify(p.kiosk2, faceB.sample(0.35, 84))).error).toBeNull()
+    const audit = await p.hr.client.from('face_audit').select('action').eq('ref_id', k2.data!.id).eq('action', 'kiosk_supervisor')
+    expect(audit.data).toHaveLength(1)
+  })
+
+  it('fallback approval is refused (with reason + audit) when the employee is inactive or the request was outside the area', async () => {
+    const request = async (who: Person, where = SITE) => {
+      const requestId = crypto.randomUUID()
+      const r = await p.kiosk.client.rpc('kiosk_manual_request', {
+        p_kind: 'in', p_employee_code: who.code, p_request_id: requestId,
+        p_latitude: where.lat, p_longitude: where.lng, p_accuracy_m: 15, p_photo_path: (await kioskPhoto(p.kiosk)).path,
+      })
+      expect(r.error).toBeNull()
+      return (await p.hr.client.from('kiosk_manual_requests').select('*').eq('request_id', requestId).single()).data
+    }
+    const far = await request(p.empX, FAR)
+    expect(far.location_issue).toBe('outside_area')
+    const farDecision = await p.hr.client.rpc('kiosk_manual_decide', { p_id: far.id, p_approve: true, p_reason: 'seen in person' })
+    expect(farDecision.error).toBeNull()
+    expect(farDecision.data).toMatchObject({ status: 'rejected', check_failed: 'outside_area', attendance_id: null, decision_reason: 'seen in person' })
+
+    const gone = await request(p.empX)
+    await service.from('employees').update({ active: false }).eq('id', p.empX.employeeId!)
+    const goneDecision = await p.hr.client.rpc('kiosk_manual_decide', { p_id: gone.id, p_approve: true, p_reason: 'seen in person' })
+    expect(goneDecision.data).toMatchObject({ status: 'rejected', check_failed: 'employee_inactive', attendance_id: null })
+
+    const rows = await service.from('attendance_logs').select('id').eq('employee_id', p.empX.employeeId!)
+    expect(rows.data).toEqual([])
+    const audit = await p.hr.client.from('face_audit').select('action, details').eq('employee_id', p.empX.employeeId!).eq('action', 'manual_check_failed')
+    expect(audit.data!.map((a) => a.details.check_failed).sort()).toEqual(['employee_inactive', 'outside_area'])
+  })
+
+  it('an employee withdraws their own consent: templates deleted at once, an earlier match cannot clock', async () => {
+    const faceW = syntheticFace(7)
+    expect((await enroll(p.hr, p.empW, faceW)).data.status).toBe('active')
+    const before = await p.empW.client.rpc('face_my_status')
+    expect(before.data).toMatchObject({ consent_active: true, enrollment_status: 'active', templates: 5 })
+    const other = await p.empA.client.rpc('face_my_status')
+    expect(other.data.templates).toBeGreaterThan(0) // only ever your own record
+
+    const scan = await identify(p.kiosk, faceW.sample(0.35, 1))
+    expect(scan.data.result).toBe('matched')
+    const w = await p.empW.client.rpc('face_withdraw_my_consent', { p_reason: 'ไม่ประสงค์ใช้ใบหน้า' })
+    expect(w.error).toBeNull()
+    expect(w.data).toMatchObject({ templates_deleted: 5, consent_withdrawn: true })
+
+    expect((await service.from('face_templates').select('id').eq('employee_id', p.empW.employeeId!)).data).toEqual([])
+    const late = await clock(p.kiosk, scan.data.attempt_id)
+    expect(late.error?.message).toMatch(/revoked or replaced after the scan|match expired/)
+    expect((await identify(p.kiosk, faceW.sample(0.35, 2))).data.result).toBe('no_match')
+    const after = await p.empW.client.rpc('face_my_status')
+    expect(after.data).toMatchObject({ consent_active: false, enrollment_status: null, templates: 0 })
+    const audit = await p.hr.client.from('face_audit').select('action').eq('employee_id', p.empW.employeeId!).eq('action', 'consent_withdrawn_by_employee')
+    expect(audit.data).toHaveLength(1)
+    // A kiosk login has no employee record to withdraw.
+    expect((await p.kiosk.client.rpc('face_withdraw_my_consent', {})).error?.message).toMatch(/no employee record/)
+  })
+
   it('a match made before a re-enrolment or a consent withdrawal cannot be used to clock', async () => {
     // Re-enrolment approved after the scan: the old match is bound to the replaced face version.
     const scan = await identify(p.kiosk, faceA.sample(0.35, 61))
@@ -386,6 +470,48 @@ describe.skipIf(!url || !serviceKey)('face kiosk prototype against local Supabas
     expect(after.error?.message).toMatch(/not an active kiosk/)
     const upload = await kioskPhoto(p.kiosk)
     expect(upload.error).not.toBeNull()
+  })
+
+  it('daily purge deletes expired face data for real and logs the run; only an admin or the job may run it', async () => {
+    const faceP = syntheticFace(8)
+    const faceQ = syntheticFace(9)
+    expect((await enroll(p.hr, p.empP, faceP)).data.status).toBe('active')
+    expect((await enroll(p.hr, p.empQ, faceQ)).data.status).toBe('active')
+    const pending = await enroll(p.hr, p.empQ, faceQ)
+    expect(pending.data.status).toBe('pending_review')
+    // P left 10 days ago (policy: 7); Q's re-enrolment waited 31 days (policy: 30); one identify log is 100 days old.
+    const tenDaysAgo = new Date(Date.now() - 10 * 86400_000).toISOString().slice(0, 10)
+    await service.from('employees').update({ active: false, left_on: tenDaysAgo }).eq('id', p.empP.employeeId!)
+    await service.from('face_enrollments').update({ created_at: new Date(Date.now() - 31 * 86400_000).toISOString() }).eq('id', pending.data.enrollment_id)
+    const old = await service.from('kiosk_match_attempts')
+      .insert({ kiosk_id: kioskId, kind: 'in', result: 'no_match', at: new Date(Date.now() - 100 * 86400_000).toISOString(), top_candidates: [] })
+      .select('id').single()
+    expect(old.error).toBeNull()
+    const count = async (q: { eq: [string, string] }) =>
+      (await service.from('face_templates').select('id', { count: 'exact', head: true }).eq(...q.eq)).count
+    expect(await count({ eq: ['employee_id', p.empP.employeeId!] })).toBe(5)
+    expect(await count({ eq: ['enrollment_id', pending.data.enrollment_id] })).toBe(5)
+
+    expect((await p.hr.client.rpc('face_purge_expired')).error?.message).toMatch(/only an admin/)
+    const r = await p.admin.client.rpc('face_purge_expired')
+    expect(r.error).toBeNull()
+    expect(r.data.templates_deleted).toBeGreaterThanOrEqual(10)
+    expect(r.data.attempts_deleted).toBeGreaterThanOrEqual(1)
+
+    expect(await count({ eq: ['employee_id', p.empP.employeeId!] })).toBe(0)
+    expect(await count({ eq: ['enrollment_id', pending.data.enrollment_id] })).toBe(0)
+    expect(await count({ eq: ['employee_id', p.empQ.employeeId!] })).toBe(5) // Q's active enrolment is kept
+    expect((await service.from('kiosk_match_attempts').select('id').eq('id', old.data!.id)).data).toEqual([])
+    const enr = await service.from('face_enrollments').select('id, status').in('employee_id', [p.empP.employeeId!, p.empQ.employeeId!])
+    expect(enr.data!.find((e) => e.id === pending.data.enrollment_id)!.status).toBe('rejected')
+    expect(enr.data!.filter((e) => e.status === 'deleted')).toHaveLength(1)
+    const runs = await p.hr.client.from('face_purge_runs').select('*').eq('id', r.data.id).single()
+    expect(runs.data).toMatchObject({ ran_by: p.admin.employeeId })
+    const audit = await p.hr.client.from('face_audit').select('details').eq('action', 'retention_delete').eq('employee_id', p.empP.employeeId!)
+    expect(audit.data![0].details).toMatchObject({ reason: 'left_employment', templates_deleted: 5 })
+    // Attendance rows are never touched by the purge.
+    const again = await p.admin.client.rpc('face_purge_expired')
+    expect(again.data.templates_deleted).toBe(0)
   })
 
   it('switching the feature off stops every kiosk', async () => {

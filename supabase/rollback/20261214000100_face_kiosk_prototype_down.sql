@@ -3,7 +3,7 @@
 --
 -- What this keeps: every attendance row (including rows made by the kiosk; their extra columns are dropped,
 -- the clock time, employee, status and photo path stay). What it deletes for good: face templates, enrolments,
--- consents, kiosk devices, match attempts, fallback requests and the face audit trail. Export them first if needed.
+-- consents, kiosk devices, match attempts, fallback requests, purge run log and the face audit trail. Export them first if needed.
 -- The template encryption key in Vault is removed last.
 -- Kept on purpose: staff.lock_employee_clock() and the per-employee lock inside staff.clock_in_out(). They close a
 -- race in the phone clock-in too (two requests at the same moment could both pass the 2-minute duplicate check)
@@ -11,6 +11,7 @@
 begin;
 
 drop policy if exists qspd_staff_kiosk_photo_insert on storage.objects;
+select cron.unschedule(jobid) from cron.job where jobname = 'qspd-staff-purge-face-data';
 
 -- Restore the phase-1 photo visibility rule.
 create or replace function staff.can_view_selfie(p_object_name text) returns boolean
@@ -59,7 +60,11 @@ drop function if exists staff.face_enroll(uuid, text, jsonb);
 drop function if exists staff.face_record_consent(uuid, text, text, text);
 drop function if exists staff.face_set_operator(uuid, boolean, boolean);
 drop function if exists staff.kiosk_revoke(uuid, text);
-drop function if exists staff.kiosk_register(text, text, uuid);
+drop function if exists staff.kiosk_register(text, text, uuid, uuid);
+drop function if exists staff.kiosk_set_supervisor(uuid, uuid, text);
+drop function if exists staff.face_my_status();
+drop function if exists staff.face_withdraw_my_consent(text);
+drop function if exists staff.face_purge_expired();
 drop function if exists staff.face_delete_templates(uuid);
 drop function if exists staff.face_scores(real[], uuid);
 drop function if exists staff.face_decrypt(bytea);
@@ -70,6 +75,7 @@ drop function if exists staff.face_unit_vector(jsonb, integer);
 drop function if exists staff.face_key();
 
 -- Tables protected by no-delete triggers are dropped whole (drop does not fire row triggers).
+drop table if exists staff.face_purge_runs;
 drop table if exists staff.kiosk_manual_requests;
 drop table if exists staff.kiosk_match_attempts;
 drop table if exists staff.face_audit;

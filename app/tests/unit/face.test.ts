@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNetworkError, RESULT_TEXT, serverText } from '../../src/lib/face/kioskApi'
+import { CHECK_FAILED_TEXT, isNetworkError, RESULT_TEXT, serverText } from '../../src/lib/face/kioskApi'
 import { inPose } from '../../src/lib/face/poses'
 import {
   CHALLENGE_TIMEOUT_MS, checkFrame, LIMITS, newChallenge, stepChallenge, YAW_SIGN, type FaceObs, type FrameObs,
@@ -97,5 +97,12 @@ describe('kiosk refusal text', () => {
     expect(serverText('face enrolment was revoked or replaced after the scan; scan again')).toMatch(/ถูกถอนหรือเปลี่ยนหลังสแกน/)
     expect(serverText('face consent was revoked after the scan; scan again')).toMatch(/ความยินยอม/)
     expect(serverText('something else')).toBe('something else')
+  })
+})
+
+describe('fallback approval refusal text', () => {
+  it('has Thai text for every server check and for a kiosk without a supervisor', () => {
+    for (const k of ['employee_inactive', 'no_site', 'low_accuracy', 'outside_area', 'wrong_site']) expect(CHECK_FAILED_TEXT[k]).toBeTruthy()
+    expect(serverText('kiosk has no active supervisor; ask HR')).toMatch(/ผู้ดูแล/)
   })
 })

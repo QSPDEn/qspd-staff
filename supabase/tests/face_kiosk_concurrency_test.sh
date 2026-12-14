@@ -17,8 +17,9 @@ insert into auth.users (id) values ('$KIOSK'), ('$EMPU'), ('$HR1'), ('$HR2');
 insert into staff.employees (employee_code, full_name, role, user_id) values
   ('E$RUN', 'Emp $RUN', 'employee', '$EMPU'), ('F$RUN', 'Fallback $RUN', 'employee', null), ('H1$RUN', 'HR1 $RUN', 'hr', '$HR1'), ('H2$RUN', 'HR2 $RUN', 'hr', '$HR2');
 insert into staff.work_sites (name, latitude, longitude, radius_m) values ('Site $RUN', 13.7563, 100.5018, 150);
-insert into staff.kiosk_devices (name, user_id, site_id)
-  select 'K $RUN', '$KIOSK', id from staff.work_sites where name = 'Site $RUN';
+insert into staff.kiosk_devices (name, user_id, site_id, supervisor_id)
+  select 'K $RUN', '$KIOSK', s.id, e.id from staff.work_sites s, staff.employees e
+  where s.name = 'Site $RUN' and e.employee_code = 'H1$RUN';
 update staff.face_settings set enabled = true;
 insert into staff.face_operators (employee_id, can_enroll, can_review)
   select id, true, true from staff.employees where employee_code = 'H1$RUN';
@@ -100,4 +101,34 @@ fi
 wait $A || { cat /tmp/kc_a4.log; echo "FAIL 4: revoke failed"; exit 1; }
 grep -q 'revoked' /tmp/kc_b4.log || { cat /tmp/kc_b4.log; echo "FAIL 4: wrong error"; exit 1; }
 echo "ok  revoke during a pending confirmation: the kiosk waits and is refused"
+# 5. Scan matched -> the EMPLOYEE withdraws their own consent in another session while the kiosk waits -> refused.
+P <<SQL
+insert into staff.face_consents (employee_id, notice_version, method)
+  select id, 'v-test', 'paper_signed' from staff.employees where employee_code = 'E$RUN';
+insert into staff.face_enrollments (employee_id, consent_id, status, model_id, sample_count)
+  select e.id, c.id, 'active', 'human-3.3.6-faceres', 0 from staff.employees e
+  join staff.face_consents c on c.employee_id = e.id and c.withdrawn_at is null where e.employee_code = 'E$RUN';
+SQL
+ENR=$(P -c "select id from staff.face_enrollments where employee_id = '$EMP' and status = 'active'")
+M5=$(match out)
+as "$EMPU" "select staff.face_withdraw_my_consent('test'); select pg_sleep(3);" > /tmp/kc_a5.log 2>&1 &
+A=$!; sleep 1
+if as "$KIOSK" "$(kclock "$M5" out)" > /tmp/kc_b5.log 2>&1; then
+  cat /tmp/kc_b5.log; echo "FAIL 5: clock accepted after the employee withdrew consent"; exit 1
+fi
+wait $A || { cat /tmp/kc_a5.log; echo "FAIL 5: withdrawal failed"; exit 1; }
+grep -Eq 'revoked|match expired' /tmp/kc_b5.log || { cat /tmp/kc_b5.log; echo "FAIL 5: wrong error"; exit 1; }
+echo "ok  employee withdraws consent during a pending confirmation: the kiosk waits and is refused"
+
+# 6. HR approves a fallback request while the employee is being set inactive in another session -> refused.
+R3=$(uuid)
+as "$KIOSK" "select staff.kiosk_manual_request('out', 'F$RUN', '$R3', 13.7563, 100.5018, 10, '$(photo "$KIOSK")');" >/dev/null
+Q3=$(P -c "select id from staff.kiosk_manual_requests where request_id = '$R3'")
+P -c "begin; update staff.employees set active = false where employee_code = 'F$RUN'; select pg_sleep(3); commit;" > /tmp/kc_a6.log 2>&1 &
+A=$!; sleep 1
+as "$HR2" "select status, check_failed from staff.kiosk_manual_decide('$Q3', true, 'seen in person');" > /tmp/kc_b6.log 2>&1 \
+  || { cat /tmp/kc_b6.log; echo "FAIL 6: errored"; exit 1; }
+wait $A
+grep -q 'rejected|employee_inactive' /tmp/kc_b6.log || { cat /tmp/kc_b6.log; echo "FAIL 6: approval not refused"; exit 1; }
+echo "ok  approval while the employee is deactivated: waits, then refused as employee_inactive"
 echo "ALL FACE KIOSK CONCURRENCY CHECKS PASSED"

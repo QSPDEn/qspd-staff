@@ -43,6 +43,14 @@ create table staff.face_settings (
   match_ttl_seconds       integer not null default 60 check (match_ttl_seconds between 10 and 300),
   require_liveness        boolean not null default true,
   max_identify_per_minute integer not null default 30 check (max_identify_per_minute between 1 and 600),
+  -- Retention (PROPOSED policy, see docs/face-biometric-notice-th.md; deleted daily by staff.face_purge_expired):
+  -- templates of a person who left: this many days after left_on (or after being set inactive).
+  retention_days_after_leaving integer not null default 7 check (retention_days_after_leaving between 0 and 30),
+  -- an enrolment nobody reviewed within this many days is closed and its templates deleted.
+  pending_review_days     integer not null default 30 check (pending_review_days between 1 and 365),
+  -- identify attempts (scores, top candidates) older than this are deleted; ones used by an attendance row or a
+  -- fallback request are kept as evidence but their candidate list / device reports are cleared.
+  match_log_days          integer not null default 90 check (match_log_days between 7 and 365),
   updated_at              timestamptz not null default now(),
   updated_by              uuid references staff.employees (id)
 );
@@ -60,7 +68,8 @@ create policy face_settings_read on staff.face_settings for select to authentica
 create policy face_settings_update on staff.face_settings for update to authenticated
   using (staff.my_role() = 'admin') with check (staff.my_role() = 'admin');
 grant select, update (enabled, min_similarity, min_margin, duplicate_similarity, min_sample_consistency,
-  min_samples, match_ttl_seconds, require_liveness, max_identify_per_minute) on staff.face_settings to authenticated;
+  min_samples, match_ttl_seconds, require_liveness, max_identify_per_minute,
+  retention_days_after_leaving, pending_review_days, match_log_days) on staff.face_settings to authenticated;
 grant all on staff.face_settings to service_role;
 
 -- ---------------------------------------------------------------------------
@@ -98,6 +107,9 @@ create table staff.kiosk_devices (
   name            text not null unique check (length(trim(name)) > 0),
   user_id         uuid not null unique references auth.users (id),
   site_id         uuid not null references staff.work_sites (id),
+  -- The person responsible for watching this kiosk (on-device liveness is NOT proof; see docs/face-kiosk-th.md).
+  -- A kiosk without an active supervisor refuses to identify or clock.
+  supervisor_id   uuid references staff.employees (id),
   active          boolean not null default true,
   registered_by   uuid references staff.employees (id),
   registered_at   timestamptz not null default now(),
@@ -256,7 +268,8 @@ create table staff.kiosk_match_attempts (
   face_count      integer,
   model_id        text,
   quality         jsonb,
-  liveness        jsonb,
+  liveness        jsonb,       -- {"source":"device","verified":false,"reported":{...}}: a gate, never proof
+  supervisor_id   uuid references staff.employees (id),   -- kiosk supervisor at the time of the scan
   expires_at      timestamptz,
   used_at         timestamptz,
   user_feedback   text check (user_feedback in ('not_me', 'timeout', 'cancelled')),
@@ -287,8 +300,12 @@ create table staff.kiosk_manual_requests (
   decided_at      timestamptz,
   decided_by      uuid references staff.employees (id),
   decision_reason text,
+  -- Set when an approval was refused by the server checks: 'employee_inactive', 'no_site', 'low_accuracy',
+  -- 'outside_area', 'wrong_site'. The request is then 'rejected' and no attendance row is written.
+  check_failed    text,
   attendance_id   uuid references staff.attendance_logs (id),
-  check ((status = 'pending') = (decided_at is null))
+  check ((status = 'pending') = (decided_at is null)),
+  check (check_failed is null or status = 'rejected')
 );
 alter table staff.kiosk_manual_requests enable row level security;
 create policy kiosk_manual_read on staff.kiosk_manual_requests for select to authenticated
@@ -410,7 +427,7 @@ revoke all on function staff.face_delete_templates(uuid) from public, anon, auth
 -- ---------------------------------------------------------------------------
 -- Admin: kiosk devices and operators
 -- ---------------------------------------------------------------------------
-create function staff.kiosk_register(p_name text, p_login_email text, p_site_id uuid)
+create function staff.kiosk_register(p_name text, p_login_email text, p_site_id uuid, p_supervisor_id uuid)
 returns staff.kiosk_devices
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -427,10 +444,14 @@ begin
   if not exists (select 1 from staff.work_sites s where s.id = p_site_id and s.active) then
     raise exception 'work site not found or inactive' using errcode = '22023';
   end if;
-  insert into staff.kiosk_devices (name, user_id, site_id, registered_by)
-  values (trim(p_name), v_uid, p_site_id, staff.current_employee_id())
+  if not exists (select 1 from staff.employees e where e.id = p_supervisor_id and e.active) then
+    raise exception 'a kiosk needs an active employee as its supervisor' using errcode = '22023';
+  end if;
+  insert into staff.kiosk_devices (name, user_id, site_id, supervisor_id, registered_by)
+  values (trim(p_name), v_uid, p_site_id, p_supervisor_id, staff.current_employee_id())
   returning * into v_row;
-  perform staff.face_log('kiosk_register', null, v_row.id, jsonb_build_object('name', v_row.name, 'site_id', p_site_id));
+  perform staff.face_log('kiosk_register', null, v_row.id,
+    jsonb_build_object('name', v_row.name, 'site_id', p_site_id, 'supervisor_id', p_supervisor_id));
   return v_row;
 end
 $$;
@@ -453,6 +474,31 @@ begin
     raise exception 'kiosk not found or already revoked' using errcode = '22023';
   end if;
   perform staff.face_log('kiosk_revoke', null, p_kiosk_id, jsonb_build_object('reason', trim(p_reason)));
+  return v_row;
+end
+$$;
+
+-- Change who supervises a kiosk (HR/admin), with a reason.
+create function staff.kiosk_set_supervisor(p_kiosk_id uuid, p_supervisor_id uuid, p_reason text)
+returns staff.kiosk_devices
+language plpgsql security definer set search_path = '' as $$
+declare v_row staff.kiosk_devices;
+begin
+  if not staff.is_hr() then
+    raise exception 'only HR/admin may change a kiosk supervisor' using errcode = '42501';
+  end if;
+  if p_reason is null or length(trim(p_reason)) < 3 then
+    raise exception 'a reason is required' using errcode = '22023';
+  end if;
+  if not exists (select 1 from staff.employees e where e.id = p_supervisor_id and e.active) then
+    raise exception 'a kiosk needs an active employee as its supervisor' using errcode = '22023';
+  end if;
+  update staff.kiosk_devices set supervisor_id = p_supervisor_id where id = p_kiosk_id returning * into v_row;
+  if not found then
+    raise exception 'kiosk not found' using errcode = '22023';
+  end if;
+  perform staff.face_log('kiosk_supervisor', null, p_kiosk_id,
+    jsonb_build_object('supervisor_id', p_supervisor_id, 'reason', trim(p_reason)));
   return v_row;
 end
 $$;
@@ -675,6 +721,186 @@ begin
 end
 $$;
 
+-- ---------------------------------------------------------------------------
+-- The employee's own view and withdrawal (no HR needed; works even while the feature is switched off).
+-- ---------------------------------------------------------------------------
+create function staff.face_my_status() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_emp uuid := staff.current_employee_id();
+  v_con staff.face_consents;
+  v_enr staff.face_enrollments;
+begin
+  if v_emp is null then
+    raise exception 'no employee record for this login' using errcode = '42501';
+  end if;
+  select * into v_con from staff.face_consents where employee_id = v_emp and withdrawn_at is null;
+  select * into v_enr from staff.face_enrollments
+   where employee_id = v_emp and status in ('active', 'pending_review') order by created_at desc limit 1;
+  return jsonb_build_object(
+    'consent_active', v_con.id is not null,
+    'consented_at', v_con.consented_at,
+    'notice_version', v_con.notice_version,
+    'enrollment_status', v_enr.status,
+    'templates', (select count(*) from staff.face_templates t where t.employee_id = v_emp),
+    'last_withdrawn_at', (select max(c.withdrawn_at) from staff.face_consents c where c.employee_id = v_emp));
+end
+$$;
+
+-- Withdraw my own consent: consent closed, enrolments deleted, templates deleted, unused matches voided,
+-- all in one transaction. A kiosk confirmation running at the same moment waits and is then refused.
+create function staff.face_withdraw_my_consent(p_reason text default null) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_emp     uuid := staff.current_employee_id();
+  v_enr     uuid;
+  v_deleted integer := 0;
+  v_cons    integer;
+  v_reason  text := coalesce(nullif(trim(p_reason), ''), 'withdrawn by the employee');
+begin
+  if v_emp is null then
+    raise exception 'no employee record for this login' using errcode = '42501';
+  end if;
+  perform 1 from staff.face_consents where employee_id = v_emp and withdrawn_at is null for update;
+  for v_enr in select id from staff.face_enrollments
+               where employee_id = v_emp and status in ('active', 'pending_review') for update loop
+    update staff.face_enrollments set status = 'deleted', decided_at = now(), decided_by = v_emp,
+           decision_reason = 'consent withdrawn by the employee'
+     where id = v_enr;
+    v_deleted := v_deleted + staff.face_delete_templates(v_enr);
+  end loop;
+  delete from staff.face_templates where employee_id = v_emp;   -- anything left over, e.g. a stray template
+  get diagnostics v_cons = row_count;
+  v_deleted := v_deleted + v_cons;
+  update staff.face_consents set withdrawn_at = now(), withdrawn_by = v_emp, withdraw_reason = left(v_reason, 300)
+   where employee_id = v_emp and withdrawn_at is null;
+  get diagnostics v_cons = row_count;
+  update staff.kiosk_match_attempts set expires_at = least(expires_at, now())
+   where employee_id = v_emp and used_at is null and expires_at > now();
+  perform staff.face_log('consent_withdrawn_by_employee', v_emp, null,
+    jsonb_build_object('reason', left(v_reason, 300), 'templates_deleted', v_deleted, 'consents_closed', v_cons));
+  return jsonb_build_object('templates_deleted', v_deleted, 'consent_withdrawn', v_cons > 0);
+end
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Retention: daily deletion of face data past the (proposed) policy, with a result log.
+-- ---------------------------------------------------------------------------
+create table staff.face_purge_runs (
+  id                  bigint generated always as identity primary key,
+  ran_at              timestamptz not null default now(),
+  ran_by              text not null,          -- 'cron' or the admin's employee id
+  templates_deleted   integer not null,
+  enrollments_closed  integer not null,
+  attempts_deleted    integer not null,
+  attempts_scrubbed   integer not null,
+  details             jsonb                   -- counts per reason; never a template
+);
+alter table staff.face_purge_runs enable row level security;
+create policy face_purge_runs_read on staff.face_purge_runs for select to authenticated using (staff.is_hr());
+grant select on staff.face_purge_runs to authenticated;
+grant all on staff.face_purge_runs to service_role;
+create trigger append_only before update or delete on staff.face_purge_runs
+  for each row execute function staff.block_change();
+
+-- Runs from pg_cron (no login) or by an admin. Deletes rows for real (DELETE), then records what it did.
+create function staff.face_purge_expired() returns staff.face_purge_runs
+language plpgsql security definer set search_path = '' as $$
+declare
+  s          staff.face_settings;
+  v_enr      record;
+  v_n        integer;
+  v_tpl_left integer := 0;
+  v_tpl_pend integer := 0;
+  v_tpl_orph integer := 0;
+  v_closed_left integer := 0;
+  v_closed_pend integer := 0;
+  v_att_del  integer := 0;
+  v_att_scr  integer := 0;
+  v_run      staff.face_purge_runs;
+begin
+  if auth.uid() is not null and staff.my_role() is distinct from 'admin' then
+    raise exception 'only an admin (or the scheduled job) may run the face data purge' using errcode = '42501';
+  end if;
+  select * into s from staff.face_settings limit 1;
+
+  -- 1. People who left (or were set inactive) more than N days ago.
+  for v_enr in
+    select en.id, en.employee_id from staff.face_enrollments en
+    join staff.employees e on e.id = en.employee_id
+    where en.status in ('active', 'pending_review') and not e.active
+      and coalesce(e.left_on, (e.updated_at at time zone 'Asia/Bangkok')::date)
+          <= staff.bangkok_today() - s.retention_days_after_leaving
+    for update of en
+  loop
+    update staff.face_enrollments set status = 'deleted', decided_at = now(),
+           decision_reason = 'retention: ' || s.retention_days_after_leaving || ' days after leaving'
+     where id = v_enr.id;
+    v_n := staff.face_delete_templates(v_enr.id);
+    v_tpl_left := v_tpl_left + v_n;
+    v_closed_left := v_closed_left + 1;
+    perform staff.face_log('retention_delete', v_enr.employee_id, v_enr.id,
+      jsonb_build_object('reason', 'left_employment', 'templates_deleted', v_n));
+  end loop;
+
+  -- 2. Enrolments nobody reviewed in time.
+  for v_enr in
+    select en.id, en.employee_id from staff.face_enrollments en
+    where en.status = 'pending_review' and en.created_at < now() - make_interval(days => s.pending_review_days)
+    for update
+  loop
+    update staff.face_enrollments set status = 'rejected', decided_at = now(),
+           decision_reason = 'retention: not reviewed within ' || s.pending_review_days || ' days'
+     where id = v_enr.id;
+    v_n := staff.face_delete_templates(v_enr.id);
+    v_tpl_pend := v_tpl_pend + v_n;
+    v_closed_pend := v_closed_pend + 1;
+    perform staff.face_log('retention_delete', v_enr.employee_id, v_enr.id,
+      jsonb_build_object('reason', 'review_expired', 'templates_deleted', v_n));
+  end loop;
+
+  -- 3. Safety sweep: any template whose enrolment is no longer active/pending or whose consent is withdrawn.
+  with d as (
+    delete from staff.face_templates t
+    using staff.face_enrollments en
+    where en.id = t.enrollment_id
+      and (en.status not in ('active', 'pending_review')
+           or exists (select 1 from staff.face_consents c where c.id = en.consent_id and c.withdrawn_at is not null))
+    returning 1)
+  select count(*) into v_tpl_orph from d;
+
+  -- 4. Old identify attempts: delete unused ones; keep (scrubbed) the ones an attendance row or request points to.
+  with d as (
+    delete from staff.kiosk_match_attempts a
+    where a.at < now() - make_interval(days => s.match_log_days)
+      and not exists (select 1 from staff.attendance_logs l where l.match_attempt_id = a.id)
+      and not exists (select 1 from staff.kiosk_manual_requests r where r.attempt_id = a.id)
+    returning 1)
+  select count(*) into v_att_del from d;
+  with u as (
+    update staff.kiosk_match_attempts a
+       set top_candidates = null, quality = null
+     where a.at < now() - make_interval(days => s.match_log_days)
+       and (a.top_candidates is not null or a.quality is not null)
+    returning 1)
+  select count(*) into v_att_scr from u;
+
+  insert into staff.face_purge_runs (ran_by, templates_deleted, enrollments_closed, attempts_deleted, attempts_scrubbed, details)
+  values (coalesce(staff.current_employee_id()::text, 'cron'),
+    v_tpl_left + v_tpl_pend + v_tpl_orph, v_closed_left + v_closed_pend, v_att_del, v_att_scr,
+    jsonb_build_object(
+      'left_employment', jsonb_build_object('enrollments', v_closed_left, 'templates', v_tpl_left),
+      'review_expired', jsonb_build_object('enrollments', v_closed_pend, 'templates', v_tpl_pend),
+      'orphan_templates', v_tpl_orph,
+      'policy', jsonb_build_object('days_after_leaving', s.retention_days_after_leaving,
+        'pending_review_days', s.pending_review_days, 'match_log_days', s.match_log_days)))
+  returning * into v_run;
+  return v_run;
+end
+$$;
+revoke all on function staff.face_purge_expired() from public, anon;
+
+
 -- List for the HR screen: no template data.
 create function staff.face_enrollment_overview()
 returns table (employee_id uuid, employee_code text, full_name text, enrollment_id uuid,
@@ -708,6 +934,7 @@ declare
   v_k staff.kiosk_devices;
   v_s staff.face_settings;
   v_site staff.work_sites;
+  v_sup staff.employees;
 begin
   select * into v_k from staff.kiosk_devices where id = staff.current_kiosk_id();
   if not found then
@@ -715,8 +942,10 @@ begin
   end if;
   select * into v_s from staff.face_settings limit 1;
   select * into v_site from staff.work_sites where id = v_k.site_id;
+  select * into v_sup from staff.employees where id = v_k.supervisor_id and active;
   return jsonb_build_object('is_kiosk', true, 'kiosk_id', v_k.id, 'name', v_k.name,
     'site_name', v_site.name, 'enabled', v_s.enabled, 'model_id', v_s.model_id,
+    'supervisor_name', coalesce(v_sup.nickname, v_sup.full_name),
     'embedding_dims', v_s.embedding_dims, 'require_liveness', v_s.require_liveness,
     'server_time', now());
 end
@@ -733,6 +962,9 @@ begin
   end if;
   if not (select enabled from staff.face_settings limit 1) then
     raise exception 'face kiosk is turned off' using errcode = '55000';
+  end if;
+  if not exists (select 1 from staff.employees e where e.id = v_k.supervisor_id and e.active) then
+    raise exception 'kiosk has no active supervisor; ask HR' using errcode = '55000';
   end if;
   return v_k;
 end
@@ -822,12 +1054,16 @@ begin
   end if;
 
   insert into staff.kiosk_match_attempts (kiosk_id, kind, result, employee_id, enrollment_id, consent_id,
-    best_score, second_score, margin, top_candidates, face_count, model_id, quality, liveness, expires_at)
+    best_score, second_score, margin, top_candidates, face_count, model_id, quality, liveness, supervisor_id, expires_at)
   values (v_k.id, p_kind, v_result,
     case when v_result = 'matched' then v_b_emp end, v_enr_id, v_consent_id,
     v_b_score, v_s_score,
     case when v_s_score is not null then v_b_score - v_s_score end,
-    v_top, p_face_count, left(p_model_id, 60), p_quality, p_liveness,
+    v_top, p_face_count, left(p_model_id, 60),
+    -- The phone computed these; the server cannot check them. Stored as unverified device reports.
+    jsonb_build_object('source', 'device', 'verified', false, 'reported', p_quality),
+    jsonb_build_object('source', 'device', 'verified', false, 'reported', p_liveness),
+    v_k.supervisor_id,
     case when v_result = 'matched' then now() + make_interval(secs => s.match_ttl_seconds) end)
   returning * into v_att;
 
@@ -1077,6 +1313,9 @@ declare
   v_status staff.clock_status := 'accepted';
   v_reject text;
   v_log    staff.attendance_logs;
+  v_emp    staff.employees;
+  v_site   staff.work_sites;
+  v_check  text;
 begin
   if not (staff.is_hr() or staff.face_can('review')) then
     raise exception 'no permission to decide kiosk requests' using errcode = '42501';
@@ -1095,6 +1334,33 @@ begin
   if p_approve then
     -- Same per-employee lock as the other clock paths: two approvals for one person cannot both pass.
     perform staff.lock_employee_clock(v_req.employee_id);
+
+    -- Server checks before an approval may write a clock row (HR cannot override them):
+    -- the employee is still active, and the kiosk's position at request time was inside its own site's area.
+    select * into v_emp from staff.employees where id = v_req.employee_id for share;
+    select s.* into v_site from staff.kiosk_devices k join staff.work_sites s on s.id = k.site_id where k.id = v_req.kiosk_id;
+    if not coalesce(v_emp.active, false) then
+      v_check := 'employee_inactive';
+    elsif v_site.id is null or not v_site.active then
+      v_check := 'no_site';
+    elsif v_req.location_issue is not null then
+      v_check := v_req.location_issue;
+    elsif v_req.distance_m is null or v_req.distance_m > v_site.radius_m or v_req.accuracy_m > v_site.max_accuracy_m then
+      v_check := 'outside_area';
+    elsif v_emp.work_site_id is not null and v_emp.work_site_id <> v_site.id then
+      v_check := 'wrong_site';
+    end if;
+    if v_check is not null then
+      update staff.kiosk_manual_requests
+         set status = 'rejected', check_failed = v_check, decided_at = now(),
+             decided_by = staff.current_employee_id(), decision_reason = trim(p_reason)
+       where id = p_id
+      returning * into v_req;
+      perform staff.face_log('manual_check_failed', v_req.employee_id, p_id,
+        jsonb_build_object('check_failed', v_check, 'reviewer_reason', trim(p_reason)));
+      return v_req;
+    end if;
+
     if exists (
       select 1 from staff.attendance_logs a
       where a.employee_id = v_req.employee_id and a.kind = v_req.kind and a.status = 'accepted'
@@ -1275,7 +1541,7 @@ $$;
 revoke all on function
   staff.face_can(text), staff.current_kiosk_id(), staff.guard_kiosk_employee_link(), staff.face_log(text, uuid, uuid, jsonb),
   staff.face_unit_vector(jsonb, integer), staff.face_vec(jsonb), staff.face_dot(real[], real[]),
-  staff.kiosk_register(text, text, uuid), staff.kiosk_revoke(uuid, text), staff.face_set_operator(uuid, boolean, boolean),
+  staff.kiosk_register(text, text, uuid, uuid), staff.kiosk_revoke(uuid, text), staff.face_set_operator(uuid, boolean, boolean),
   staff.face_record_consent(uuid, text, text, text), staff.face_enroll(uuid, text, jsonb),
   staff.face_review_enrollment(uuid, boolean, text), staff.face_revoke(uuid, text, boolean),
   staff.face_enrollment_overview(), staff.kiosk_whoami(),
@@ -1283,12 +1549,13 @@ revoke all on function
   staff.kiosk_cancel_match(uuid, text),
   staff.kiosk_clock(uuid, staff.clock_kind, uuid, double precision, double precision, double precision, text, timestamptz, text),
   staff.kiosk_manual_request(staff.clock_kind, text, uuid, double precision, double precision, double precision, text, uuid),
-  staff.kiosk_manual_decide(uuid, boolean, text)
+  staff.kiosk_manual_decide(uuid, boolean, text),
+  staff.kiosk_set_supervisor(uuid, uuid, text), staff.face_my_status(), staff.face_withdraw_my_consent(text)
 from public, anon;
 revoke all on function staff.face_log(text, uuid, uuid, jsonb), staff.guard_kiosk_employee_link() from authenticated;
 grant execute on function
   staff.face_can(text), staff.current_kiosk_id(),
-  staff.kiosk_register(text, text, uuid), staff.kiosk_revoke(uuid, text), staff.face_set_operator(uuid, boolean, boolean),
+  staff.kiosk_register(text, text, uuid, uuid), staff.kiosk_revoke(uuid, text), staff.face_set_operator(uuid, boolean, boolean),
   staff.face_record_consent(uuid, text, text, text), staff.face_enroll(uuid, text, jsonb),
   staff.face_review_enrollment(uuid, boolean, text), staff.face_revoke(uuid, text, boolean),
   staff.face_enrollment_overview(), staff.kiosk_whoami(),
@@ -1296,6 +1563,12 @@ grant execute on function
   staff.kiosk_cancel_match(uuid, text),
   staff.kiosk_clock(uuid, staff.clock_kind, uuid, double precision, double precision, double precision, text, timestamptz, text),
   staff.kiosk_manual_request(staff.clock_kind, text, uuid, double precision, double precision, double precision, text, uuid),
-  staff.kiosk_manual_decide(uuid, boolean, text)
+  staff.kiosk_manual_decide(uuid, boolean, text),
+  staff.kiosk_set_supervisor(uuid, uuid, text),
+  staff.face_my_status(), staff.face_withdraw_my_consent(text), staff.face_purge_expired()
 to authenticated;
+
+-- Daily face-data purge at 02:30 Bangkok (19:30 UTC). Pure SQL: templates live in the database, not in Storage.
+-- Runs whether or not the feature is switched on.
+select cron.schedule('qspd-staff-purge-face-data', '30 19 * * *', 'select staff.face_purge_expired()');
 grant execute on all functions in schema staff to service_role;

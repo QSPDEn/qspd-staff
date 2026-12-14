@@ -221,7 +221,7 @@ export function KioskApp({ userId, onSignOut }: { userId: string; onSignOut: () 
   return (
     <main className="kiosk">
       <header className="kiosk-top">
-        <span>{info?.name ?? 'จุดลงเวลา'} · {info?.site_name ?? ''}</span>
+        <span>{info?.name ?? 'จุดลงเวลา'} · {info?.site_name ?? ''}{info?.supervisor_name ? ` · ผู้ดูแล: ${info.supervisor_name}` : ''}</span>
         <span className={`pill ${kind}`}>{kind === 'in' ? 'เข้างาน' : 'ออกงาน'}</span>
       </header>
       {showCam && <FaceCamera ref={cam} ring={ring} />}

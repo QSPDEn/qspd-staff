@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../../auth/AuthContext'
 import { FaceCamera, type FaceCameraHandle } from '../../components/FaceCamera'
 import { detectFrame, loadEngine, MODEL_ID } from '../../lib/face/engine'
+import { CHECK_FAILED_TEXT } from '../../lib/face/kioskApi'
 import { ENROLL_POSES, inPose, POSE_TEXT, type Pose } from '../../lib/face/poses'
 import { checkFrame, ISSUE_TEXT } from '../../lib/face/quality'
 import { signedUrls } from '../../lib/selfie'
@@ -20,7 +21,8 @@ type ManualReq = {
   id: string; requested_at: string; kind: 'in' | 'out'; employee_id: string; photo_path: string
   location_issue: string | null; distance_m: number | null; status: string
 }
-type Kiosk = { id: string; name: string; site_id: string; active: boolean; revoked_at: string | null }
+type Kiosk = { id: string; name: string; site_id: string; supervisor_id: string | null; active: boolean; revoked_at: string | null }
+type PurgeRun = { id: number; ran_at: string; ran_by: string; templates_deleted: number; enrollments_closed: number; attempts_deleted: number }
 type Site = { id: string; name: string }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -38,15 +40,18 @@ export function FacesPage() {
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [enrolling, setEnrolling] = useState<Overview | null>(null)
+  const [lastPurge, setLastPurge] = useState<PurgeRun | null>(null)
 
   const load = useCallback(async () => {
-    const [o, m, k, s, f] = await Promise.all([
+    const [o, m, k, s, f, pr] = await Promise.all([
       supabase.rpc('face_enrollment_overview'),
       supabase.from('kiosk_manual_requests').select('*').eq('status', 'pending').order('requested_at'),
-      supabase.from('kiosk_devices').select('id, name, site_id, active, revoked_at').order('registered_at'),
+      supabase.from('kiosk_devices').select('id, name, site_id, supervisor_id, active, revoked_at').order('registered_at'),
       supabase.from('work_sites').select('id, name').eq('active', true),
       supabase.from('face_settings').select('enabled').limit(1).maybeSingle(),
+      supabase.from('face_purge_runs').select('*').order('ran_at', { ascending: false }).limit(1).maybeSingle(),
     ])
+    setLastPurge((pr.data ?? null) as PurgeRun | null)
     if (o.error) setMsg(o.error.message)
     setRows((o.data ?? []) as Overview[])
     const reqs = (m.data ?? []) as ManualReq[]
@@ -66,6 +71,15 @@ export function FacesPage() {
     setMsg(error ? error.message : ok)
     await load()
   }
+
+  async function approve(id: string, why: string) {
+    const { data, error } = await supabase.rpc('kiosk_manual_decide', { p_id: id, p_approve: true, p_reason: why })
+    if (error) setMsg(error.message)
+    else if (data?.check_failed) setMsg(`ระบบไม่ให้อนุมัติ: ${CHECK_FAILED_TEXT[data.check_failed] ?? data.check_failed} (บันทึกเป็นปฏิเสธพร้อมเหตุผลแล้ว)`)
+    else setMsg('อนุมัติแล้ว')
+    await load()
+  }
+  const activeEmployees = rows
 
   if (enrolling) {
     return <EnrollFlow target={enrolling} onClose={() => { setEnrolling(null); load() }} />
@@ -98,7 +112,7 @@ export function FacesPage() {
               {timeText(r.requested_at)} · {r.kind === 'in' ? 'เข้างาน' : 'ออกงาน'}
               {r.location_issue && <span className="error small"> · ตำแหน่ง: {r.location_issue} ({r.distance_m} ม.)</span>}
             </div>
-            <button className="primary" onClick={() => { const why = ask('เหตุผลที่อนุมัติ'); if (why) run(supabase.rpc('kiosk_manual_decide', { p_id: r.id, p_approve: true, p_reason: why }), 'อนุมัติแล้ว') }}>อนุมัติ</button>
+            <button className="primary" onClick={() => { const why = ask('เหตุผลที่อนุมัติ'); if (why) approve(r.id, why) }}>อนุมัติ</button>
             <button className="danger" onClick={() => { const why = ask('เหตุผลที่ไม่อนุมัติ'); if (why) run(supabase.rpc('kiosk_manual_decide', { p_id: r.id, p_approve: false, p_reason: why }), 'ไม่อนุมัติแล้ว') }}>ปฏิเสธ</button>
           </div>
         ))}
@@ -147,18 +161,37 @@ export function FacesPage() {
         {kiosks.map((k) => (
           <div key={k.id} className="list-row">
             <b>{k.name}</b> · {sites.find((s) => s.id === k.site_id)?.name ?? 'จุดที่ปิดแล้ว'} · {k.revoked_at ? 'ถอนสิทธิ์แล้ว' : 'อนุญาต'}
+            {' · ผู้ดูแล: '}{k.supervisor_id ? (nameOf(k.supervisor_id)?.full_name ?? 'ไม่อยู่ในสถานะใช้งาน') : <span className="error">ยังไม่มี (เครื่องจะไม่ทำงาน)</span>}
+            {!k.revoked_at && (
+              <select value="" onChange={(e) => {
+                const id = e.target.value; if (!id) return
+                const why = ask('เหตุผลที่เปลี่ยนผู้ดูแลเครื่อง'); if (why) run(supabase.rpc('kiosk_set_supervisor', { p_kiosk_id: k.id, p_supervisor_id: id, p_reason: why }), 'เปลี่ยนผู้ดูแลแล้ว')
+              }}>
+                <option value="">เปลี่ยนผู้ดูแล…</option>
+                {activeEmployees.map((e) => <option key={e.employee_id} value={e.employee_id}>{e.employee_code} {e.full_name}</option>)}
+              </select>
+            )}
             {!k.revoked_at && <button className="danger" onClick={() => { const why = ask('เหตุผลที่ถอนสิทธิ์เครื่อง'); if (why) run(supabase.rpc('kiosk_revoke', { p_kiosk_id: k.id, p_reason: why }), 'ถอนสิทธิ์เครื่องแล้ว') }}>ถอนสิทธิ์ทันที</button>}
           </div>
         ))}
-        {isAdmin && <RegisterKiosk sites={sites} onSaved={(m) => { setMsg(m); load() }} />}
-        <p className="muted small">สร้างบัญชีอุปกรณ์ใน Supabase Authentication ก่อน (เช่น kiosk1@staff.qspd.local) แล้วลงทะเบียนที่นี่ บัญชีนี้ต้องไม่ใช่บัญชีพนักงาน</p>
+        {isAdmin && <RegisterKiosk sites={sites} people={activeEmployees} onSaved={(m) => { setMsg(m); load() }} />}
+        <p className="muted small">สร้างบัญชีอุปกรณ์ใน Supabase Authentication ก่อน (เช่น kiosk1@staff.qspd.local) แล้วลงทะเบียนที่นี่ บัญชีนี้ต้องไม่ใช่บัญชีพนักงาน
+          ทุกเครื่องต้องมีผู้ดูแลที่อยู่ใกล้เครื่องขณะใช้งาน เพราะการตรวจภาพจริง/ภาพปลอมบนเครื่องเป็นเพียงการตรวจเบื้องต้น</p>
+      </section>
+
+      <section className="card">
+        <h2>ลบข้อมูลใบหน้าที่หมดอายุ</h2>
+        <p className="muted small">ระบบลบอัตโนมัติทุกวัน 02:30 น. ตามนโยบายที่เสนอ (รออนุมัติ): แม่แบบของผู้พ้นสภาพ 7 วันหลังวันออก, คำขอลงทะเบียนที่ไม่มีผู้ตรวจ 30 วัน, บันทึกการสแกน 90 วัน</p>
+        <p>ครั้งล่าสุด: {lastPurge ? `${timeText(lastPurge.ran_at)} ลบแม่แบบ ${lastPurge.templates_deleted} รายการ, ปิดชุดใบหน้า ${lastPurge.enrollments_closed}, ลบบันทึกการสแกน ${lastPurge.attempts_deleted}` : 'ยังไม่เคยทำงาน'}</p>
+        {isAdmin && <button className="secondary" onClick={() => run(supabase.rpc('face_purge_expired'), 'ลบข้อมูลหมดอายุแล้ว')}>ลบตอนนี้</button>}
       </section>
     </main>
   )
 }
 
-function RegisterKiosk({ sites, onSaved }: { sites: Site[]; onSaved: (m: string) => void }) {
+function RegisterKiosk({ sites, people, onSaved }: { sites: Site[]; people: Overview[]; onSaved: (m: string) => void }) {
   const [name, setName] = useState('')
+  const [sup, setSup] = useState('')
   const [email, setEmail] = useState('')
   const [site, setSite] = useState('')
   return (
@@ -169,8 +202,12 @@ function RegisterKiosk({ sites, onSaved }: { sites: Site[]; onSaved: (m: string)
         <option value="">เลือกจุดลงเวลา</option>
         {sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
       </select>
-      <button className="primary" disabled={!name || !email || !site} onClick={async () => {
-        const { error } = await supabase.rpc('kiosk_register', { p_name: name, p_login_email: email, p_site_id: site })
+      <select value={sup} onChange={(e) => setSup(e.target.value)}>
+        <option value="">เลือกผู้ดูแลเครื่อง</option>
+        {people.map((e) => <option key={e.employee_id} value={e.employee_id}>{e.employee_code} {e.full_name}</option>)}
+      </select>
+      <button className="primary" disabled={!name || !email || !site || !sup} onClick={async () => {
+        const { error } = await supabase.rpc('kiosk_register', { p_name: name, p_login_email: email, p_site_id: site, p_supervisor_id: sup })
         onSaved(error ? error.message : 'ลงทะเบียนเครื่องแล้ว')
       }}>ลงทะเบียนเครื่อง</button>
     </div>
