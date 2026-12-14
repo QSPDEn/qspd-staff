@@ -14,7 +14,7 @@ export const FaceCamera = forwardRef<FaceCameraHandle, { ring?: 'idle' | 'ok' | 
       let cancelled = false
       async function start() {
         if (!navigator.mediaDevices?.getUserMedia) {
-          const m = 'เบราว์เซอร์นี้เปิดกล้องไม่ได้ ต้องเปิดผ่าน HTTPS ใน Safari'
+          const m = 'เบราว์เซอร์นี้เปิดกล้องไม่ได้ ต้องเปิดผ่าน HTTPS (หรือ localhost) ใน Safari, Chrome หรือ Edge'
           setError(m); onError?.(m)
           return
         }
@@ -29,7 +29,11 @@ export const FaceCamera = forwardRef<FaceCameraHandle, { ring?: 'idle' | 'ok' | 
           }
         } catch (e) {
           const name = e instanceof DOMException ? e.name : ''
-          const m = name === 'NotAllowedError' ? 'ไม่ได้รับอนุญาตให้ใช้กล้อง' : 'เปิดกล้องไม่ได้'
+          const m = name === 'NotAllowedError' || name === 'SecurityError'
+            ? 'ไม่ได้รับอนุญาตให้ใช้กล้อง: กดไอคอนกล้อง/แม่กุญแจที่แถบที่อยู่ เลือก "อนุญาต" แล้วโหลดหน้าใหม่'
+            : name === 'NotFoundError' || name === 'OverconstrainedError'
+              ? 'ไม่พบกล้องในเครื่องนี้'
+              : 'เปิดกล้องไม่ได้ กรุณาปิดโปรแกรมอื่นที่ใช้กล้องอยู่ (เช่น Zoom/Teams) แล้วโหลดหน้าใหม่'
           setError(m); onError?.(m)
         }
       }

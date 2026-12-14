@@ -289,6 +289,12 @@ export function KioskApp({ userId, onSignOut }: { userId: string; onSignOut: () 
           <button className={kind === 'out' ? 'primary' : 'secondary'} onClick={() => { setKind('out'); resetToScan() }}>ออกงาน</button>
         </div>
       )}
+      {['scan', 'challenge'].includes(view.s) && (
+        // Always available: a face that is never detected (light, mask, camera) must not block clocking.
+        <p className="center">
+          <button className="secondary" onClick={() => setView({ s: 'manual' })}>สแกนไม่ได้? ให้ผู้ดูแลตรวจ (กรอกรหัส)</button>
+        </p>
+      )}
       <p className="muted small center">เวลาเซิร์ฟเวอร์ {timeText(serverNow)} (เวลาไทย)</p>
       <p className="proto-banner">ต้นแบบ — ใช้ภายใต้ผู้ดูแล ห้ามใช้เป็นหลักฐานเดียว</p>
     </main>
