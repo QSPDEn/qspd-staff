@@ -343,13 +343,42 @@ describe.skipIf(!url || !serviceKey)('face kiosk prototype against local Supabas
     expect(r.data).toMatchObject({ status: 'accepted', verify_method: 'selfie_gps', kiosk_id: null })
   })
 
-  it('revoking a face deletes its templates; revoking the kiosk stops it at once', async () => {
+  it('a match made before a re-enrolment or a consent withdrawal cannot be used to clock', async () => {
+    // Re-enrolment approved after the scan: the old match is bound to the replaced face version.
+    const scan = await identify(p.kiosk, faceA.sample(0.35, 61))
+    expect(scan.data.result).toBe('matched')
+    const re = await enroll(p.hr, p.empA, faceA)
+    expect(re.data.status).toBe('pending_review')
+    expect((await p.hr2.client.rpc('face_review_enrollment', { p_enrollment_id: re.data.enrollment_id, p_approve: true, p_reason: 'new photos, checked in person' })).error).toBeNull()
+    const stale = await clock(p.kiosk, scan.data.attempt_id)
+    expect(stale.error?.message).toMatch(/revoked or replaced after the scan/)
+
+    // Consent withdrawn (recorded directly, as a later withdrawal screen would) after the scan.
+    const scan2 = await identify(p.kiosk, faceA.sample(0.35, 62))
+    expect(scan2.data.result).toBe('matched')
+    expect((await service.from('face_consents').update({ withdrawn_at: new Date().toISOString(), withdraw_reason: 'test' })
+      .eq('employee_id', p.empA.employeeId!).is('withdrawn_at', null)).error).toBeNull()
+    const noConsent = await clock(p.kiosk, scan2.data.attempt_id)
+    expect(noConsent.error?.message).toMatch(/consent was revoked after the scan/)
+
+    const rows = await service.from('attendance_logs').select('id')
+      .in('match_attempt_id', [scan.data.attempt_id, scan2.data.attempt_id])
+    expect(rows.data).toEqual([])
+  })
+
+  it('scan passes -> face revoked -> confirming the clock is refused; revoking deletes templates; revoking the kiosk stops it', async () => {
+    const scan = await identify(p.kiosk, faceB.sample(0.35, 40))
+    expect(scan.data.result).toBe('matched')
+
     const r = await p.hr.client.rpc('face_revoke', { p_employee_id: p.empB.employeeId, p_reason: 'consent withdrawn', p_withdraw_consent: true })
     expect(r.error).toBeNull()
     expect(r.data.templates_deleted).toBe(5)
     const left = await service.from('face_templates').select('id').eq('employee_id', p.empB.employeeId!)
     expect(left.data).toEqual([])
     expect((await identify(p.kiosk, faceB.sample(0.35, 41))).data.result).toBe('no_match')
+    const late = await clock(p.kiosk, scan.data.attempt_id)
+    expect(late.error?.message).toMatch(/revoked or replaced after the scan/)
+    expect((await service.from('attendance_logs').select('id').eq('match_attempt_id', scan.data.attempt_id)).data).toEqual([])
 
     const rev = await p.hr.client.rpc('kiosk_revoke', { p_kiosk_id: kioskId, p_reason: 'test revoke' })
     expect(rev.error).toBeNull()

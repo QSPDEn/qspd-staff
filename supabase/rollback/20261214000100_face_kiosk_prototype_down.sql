@@ -5,6 +5,9 @@
 -- the clock time, employee, status and photo path stay). What it deletes for good: face templates, enrolments,
 -- consents, kiosk devices, match attempts, fallback requests and the face audit trail. Export them first if needed.
 -- The template encryption key in Vault is removed last.
+-- Kept on purpose: staff.lock_employee_clock() and the per-employee lock inside staff.clock_in_out(). They close a
+-- race in the phone clock-in too (two requests at the same moment could both pass the 2-minute duplicate check)
+-- and change nothing else. To also remove them, re-create clock_in_out from 20261210000200 first, then drop the helper.
 begin;
 
 drop policy if exists qspd_staff_kiosk_photo_insert on storage.objects;

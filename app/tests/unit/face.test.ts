@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNetworkError, RESULT_TEXT } from '../../src/lib/face/kioskApi'
+import { isNetworkError, RESULT_TEXT, serverText } from '../../src/lib/face/kioskApi'
 import { inPose } from '../../src/lib/face/poses'
 import {
   CHALLENGE_TIMEOUT_MS, checkFrame, LIMITS, newChallenge, stepChallenge, YAW_SIGN, type FaceObs, type FrameObs,
@@ -89,5 +89,13 @@ describe('synthetic faces used by tests', () => {
     expect(cosine(a.base, l.base)).toBeCloseTo(0.8, 1)
     const mid = a.mix(l)
     expect(Math.abs(cosine(mid, a.base) - cosine(mid, l.base))).toBeLessThan(0.02)
+  })
+})
+
+describe('kiosk refusal text', () => {
+  it('explains a match voided by a revoke or consent withdrawal in Thai, and keeps unknown messages', () => {
+    expect(serverText('face enrolment was revoked or replaced after the scan; scan again')).toMatch(/ถูกถอนหรือเปลี่ยนหลังสแกน/)
+    expect(serverText('face consent was revoked after the scan; scan again')).toMatch(/ความยินยอม/)
+    expect(serverText('something else')).toBe('something else')
   })
 })

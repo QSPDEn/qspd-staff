@@ -32,10 +32,22 @@ export function isNetworkError(e: { message?: string; code?: string } | null | u
   return /fetch|network|load failed|timed? ?out|offline|connection/i.test(e.message ?? '')
 }
 
+/** Thai text for refusals the kiosk can hit; anything else is shown as the server wrote it. */
+const SERVER_TEXT: [RegExp, string][] = [
+  [/revoked or replaced after the scan/, 'ข้อมูลใบหน้าถูกถอนหรือเปลี่ยนหลังสแกน ยังไม่ได้บันทึกเวลา กรุณาสแกนใหม่หรือแจ้ง HR'],
+  [/consent was revoked after the scan/, 'ความยินยอมใช้ใบหน้าถูกถอนหลังสแกน ยังไม่ได้บันทึกเวลา กรุณาใช้วิธีลงเวลาอื่น'],
+  [/employee is no longer active/, 'พนักงานไม่อยู่ในสถานะใช้งาน ยังไม่ได้บันทึกเวลา'],
+  [/match expired/, 'หมดเวลายืนยัน กรุณาสแกนใหม่'],
+  [/already used; scan again|no valid match/, 'ผลสแกนนี้ใช้ไม่ได้แล้ว กรุณาสแกนใหม่'],
+]
+export function serverText(message: string): string {
+  return SERVER_TEXT.find(([re]) => re.test(message))?.[1] ?? message
+}
+
 async function call<T>(fn: string, args: Record<string, unknown>): Promise<Outcome<T>> {
   try {
     const { data, error } = await supabase.rpc(fn, args)
-    if (error) return { ok: false, network: isNetworkError(error), message: error.message }
+    if (error) return { ok: false, network: isNetworkError(error), message: serverText(error.message) }
     return { ok: true, data: data as T }
   } catch (e) {
     return { ok: false, network: true, message: e instanceof Error ? e.message : String(e) }

@@ -245,6 +245,10 @@ create table staff.kiosk_match_attempts (
   result          text not null check (result in ('matched', 'no_match', 'ambiguous', 'no_face', 'multi_face',
                     'low_quality', 'liveness_failed', 'model_mismatch', 'rate_limited', 'no_templates')),
   employee_id     uuid references staff.employees (id),     -- only when matched
+  -- The face version the match was made against. kiosk_clock re-checks that this enrolment is still active and
+  -- its consent not withdrawn; a revoke, re-enrol or consent withdrawal after the scan voids the match.
+  enrollment_id   uuid references staff.face_enrollments (id),
+  consent_id      uuid references staff.face_consents (id),
   best_score      real,
   second_score    real,
   margin          real,
@@ -255,7 +259,9 @@ create table staff.kiosk_match_attempts (
   liveness        jsonb,
   expires_at      timestamptz,
   used_at         timestamptz,
-  user_feedback   text check (user_feedback in ('not_me', 'timeout', 'cancelled'))
+  user_feedback   text check (user_feedback in ('not_me', 'timeout', 'cancelled')),
+  constraint match_bound_to_face check (
+    result <> 'matched' or (employee_id is not null and enrollment_id is not null and consent_id is not null))
 );
 create index on staff.kiosk_match_attempts (kiosk_id, at desc);
 alter table staff.kiosk_match_attempts enable row level security;
@@ -733,6 +739,15 @@ end
 $$;
 revoke all on function staff.kiosk_require() from public, anon, authenticated;
 
+-- One lock per employee for every path that writes a clock row (phone clock_in_out, kiosk_clock and the
+-- approval of a kiosk fallback request). Taken BEFORE the 2-minute duplicate check, so two requests for the
+-- same person run one after the other and the second one sees the first one's row. Released at commit.
+create function staff.lock_employee_clock(p_employee_id uuid) returns void
+language sql volatile security definer set search_path = '' as $$
+  select pg_advisory_xact_lock(hashtextextended('staff.attendance_logs:' || p_employee_id::text, 0))
+$$;
+revoke all on function staff.lock_employee_clock(uuid) from public, anon, authenticated;
+
 -- Identify the one person in front of the kiosk. Returns name + code only for a clear match,
 -- together with a single-use match id that expires after match_ttl_seconds.
 create function staff.kiosk_identify(
@@ -756,6 +771,8 @@ declare
   v_att     staff.kiosk_match_attempts;
   v_emp     staff.employees;
   v_top     jsonb;
+  v_enr_id     uuid;
+  v_consent_id uuid;
 begin
   v_k := staff.kiosk_require();
   select * into s from staff.face_settings limit 1;
@@ -799,10 +816,15 @@ begin
     end if;
   end if;
 
-  insert into staff.kiosk_match_attempts (kiosk_id, kind, result, employee_id, best_score, second_score, margin,
-    top_candidates, face_count, model_id, quality, liveness, expires_at)
+  if v_result = 'matched' then
+    select en.id, en.consent_id into v_enr_id, v_consent_id
+    from staff.face_enrollments en where en.employee_id = v_b_emp and en.status = 'active';
+  end if;
+
+  insert into staff.kiosk_match_attempts (kiosk_id, kind, result, employee_id, enrollment_id, consent_id,
+    best_score, second_score, margin, top_candidates, face_count, model_id, quality, liveness, expires_at)
   values (v_k.id, p_kind, v_result,
-    case when v_result = 'matched' then v_b_emp end,
+    case when v_result = 'matched' then v_b_emp end, v_enr_id, v_consent_id,
     v_b_score, v_s_score,
     case when v_s_score is not null then v_b_score - v_s_score end,
     v_top, p_face_count, left(p_model_id, 60), p_quality, p_liveness,
@@ -899,6 +921,8 @@ declare
   v_k      staff.kiosk_devices;
   v_att    staff.kiosk_match_attempts;
   v_emp    staff.employees;
+  v_enr    staff.face_enrollments;
+  v_con    staff.face_consents;
   v_loc    record;
   v_reason text;
   v_start  time(0);
@@ -936,9 +960,23 @@ begin
 
   perform staff.kiosk_check_photo(p_photo_path);
 
-  select * into v_emp from staff.employees where id = v_att.employee_id and active;
+  -- Same per-employee lock as the phone and fallback paths, before the duplicate check below.
+  perform staff.lock_employee_clock(v_att.employee_id);
+
+  -- Re-check the rights at save time, not only at scan time. FOR SHARE waits for a revoke / re-enrol /
+  -- consent withdrawal that is in progress and then reads its result.
+  select * into v_emp from staff.employees where id = v_att.employee_id and active for share;
   if not found then
     raise exception 'employee is no longer active' using errcode = '22023';
+  end if;
+  select * into v_enr from staff.face_enrollments where id = v_att.enrollment_id for share;
+  if not found or v_enr.status <> 'active' or v_enr.employee_id <> v_emp.id
+     or v_enr.consent_id is distinct from v_att.consent_id then
+    raise exception 'face enrolment was revoked or replaced after the scan; scan again' using errcode = '22023';
+  end if;
+  select * into v_con from staff.face_consents where id = v_enr.consent_id for share;
+  if not found or v_con.withdrawn_at is not null then
+    raise exception 'face consent was revoked after the scan; scan again' using errcode = '22023';
   end if;
 
   select * into v_loc from staff.kiosk_location_issue(v_k.site_id, p_latitude, p_longitude, p_accuracy_m);
@@ -1055,6 +1093,8 @@ begin
   end if;
 
   if p_approve then
+    -- Same per-employee lock as the other clock paths: two approvals for one person cannot both pass.
+    perform staff.lock_employee_clock(v_req.employee_id);
     if exists (
       select 1 from staff.attendance_logs a
       where a.employee_id = v_req.employee_id and a.kind = v_req.kind and a.status = 'accepted'
@@ -1091,6 +1131,103 @@ begin
   perform staff.face_log(case when p_approve then 'manual_approved' else 'manual_rejected' end,
     v_req.employee_id, p_id, jsonb_build_object('reason', trim(p_reason), 'attendance_id', v_log.id));
   return v_req;
+end
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Existing phone clock-in: same body as 20261210000200, plus the per-employee lock before the duplicate check.
+-- Behaviour is otherwise unchanged (geofence, 2-minute duplicate, late seconds, selfie rules).
+-- ---------------------------------------------------------------------------
+create or replace function staff.clock_in_out(
+  p_kind        staff.clock_kind,
+  p_latitude    double precision,
+  p_longitude   double precision,
+  p_accuracy_m  double precision,
+  p_selfie_path text,
+  p_device_time timestamptz default null,
+  p_user_agent  text default null
+) returns staff.attendance_logs
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_emp     staff.employees;
+  v_site    record;
+  v_reason  text;
+  v_start   time(0);
+  v_local   time(0);
+  v_late    integer;
+  v_row     staff.attendance_logs;
+begin
+  select * into v_emp from staff.employees where user_id = auth.uid() and active;
+  if not found then
+    raise exception 'no active employee record for this login' using errcode = '42501';
+  end if;
+
+  if p_latitude is null or p_longitude is null or p_accuracy_m is null
+     or p_latitude not between -90 and 90 or p_longitude not between -180 and 180
+     or p_accuracy_m < 0 then
+    raise exception 'invalid location' using errcode = '22023';
+  end if;
+
+  if p_selfie_path is null
+     or (storage.foldername(p_selfie_path))[1] is distinct from auth.uid()::text
+     or not exists (
+       select 1 from storage.objects o
+       where o.bucket_id = 'staff-selfies' and o.name = p_selfie_path
+         and o.owner_id = auth.uid()::text
+         and o.created_at > now() - interval '10 minutes')
+  then
+    raise exception 'selfie not found; take the photo again' using errcode = '22023';
+  end if;
+
+  if exists (select 1 from staff.attendance_logs where selfie_path = p_selfie_path) then
+    raise exception 'this selfie was already used' using errcode = '22023';
+  end if;
+
+  -- Per-employee lock (added with the kiosk prototype): the kiosk and the fallback approval take the same
+  -- lock, so a phone clock and a kiosk clock for one person at the same moment cannot both be accepted.
+  perform staff.lock_employee_clock(v_emp.id);
+
+  select s.*, staff.distance_m(p_latitude, p_longitude, s.latitude, s.longitude) as dist
+    into v_site
+  from staff.work_sites s
+  where s.active and (v_emp.work_site_id is null or s.id = v_emp.work_site_id)
+  order by dist
+  limit 1;
+
+  if not found then
+    v_reason := 'no_site';
+  elsif p_accuracy_m > v_site.max_accuracy_m then
+    v_reason := 'low_accuracy';
+  elsif v_site.dist > v_site.radius_m then
+    v_reason := 'outside_area';
+  elsif exists (
+    select 1 from staff.attendance_logs a
+    where a.employee_id = v_emp.id and a.kind = p_kind and a.status = 'accepted'
+      and a.voided_at is null and a.recorded_at > now() - interval '2 minutes')
+  then
+    v_reason := 'duplicate';
+  end if;
+
+  select work_start_time into v_start from staff.settings limit 1;
+  -- Whole seconds in Bangkok: 08:30:00.999 is still 08:30:00 (on time); 08:30:01 is late.
+  v_local := date_trunc('second', now() at time zone 'Asia/Bangkok')::time;
+  if p_kind = 'in' and v_reason is null then
+    v_late := greatest(0, extract(epoch from (v_local - v_start))::integer);
+  end if;
+
+  insert into staff.attendance_logs (
+    employee_id, kind, status, reject_reason, work_date, device_time,
+    latitude, longitude, accuracy_m, site_id, distance_m, selfie_path, user_agent,
+    work_start_time, late_seconds)
+  values (
+    v_emp.id, p_kind,
+    case when v_reason is null then 'accepted' else 'rejected' end::staff.clock_status,
+    v_reason, staff.bangkok_today(), p_device_time,
+    p_latitude, p_longitude, p_accuracy_m,
+    v_site.id, round(v_site.dist)::integer, p_selfie_path, left(p_user_agent, 300),
+    case when p_kind = 'in' then v_start end, v_late)
+  returning * into v_row;
+  return v_row;
 end
 $$;
 
