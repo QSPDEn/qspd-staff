@@ -29,3 +29,25 @@ export function inPose(face: Pick<FaceObs, 'yaw' | 'pitch'>, pose: Pose): boolea
     case 'down': return -pitch >= SMALL && -pitch <= LARGE && flatYaw
   }
 }
+
+const deg = (rad: number) => Math.round((Math.abs(rad) * 180) / Math.PI)
+
+/**
+ * What to tell the person when the face is NOT yet in the requested pose (never repeats the pose text,
+ * which is already on screen). Includes the measured angle so testers can calibrate YAW_SIGN / limits.
+ */
+export function poseHint(face: Pick<FaceObs, 'yaw' | 'pitch'>, pose: Pose): string {
+  const yaw = face.yaw * YAW_SIGN
+  const { pitch } = face
+  const turn = `ซ้าย/ขวา ${deg(yaw)}°, ก้ม/เงย ${deg(pitch)}°`
+  const flatPitch = Math.abs(pitch) <= LIMITS.frontMaxAngle
+  const flatYaw = Math.abs(yaw) <= LIMITS.frontMaxAngle
+  const axis = pose === 'left' ? yaw : pose === 'right' ? -yaw : pose === 'up' ? pitch : pose === 'down' ? -pitch : 0
+  let text: string
+  if (pose === 'front') text = 'หันหน้าตรงอีกนิด'
+  else if ((pose === 'left' || pose === 'right') && !flatPitch) text = 'ให้หน้าตรงในแนวก้ม/เงยก่อน'
+  else if ((pose === 'up' || pose === 'down') && !flatYaw) text = 'ให้หน้าตรงในแนวซ้าย/ขวาก่อน'
+  else if (axis > LARGE) text = 'มากเกินไป ลดลงเล็กน้อย'
+  else text = 'อีกนิด'
+  return `${text} (${turn})`
+}

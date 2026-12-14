@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CHECK_FAILED_TEXT, isNetworkError, RESULT_TEXT, serverText } from '../../src/lib/face/kioskApi'
-import { inPose } from '../../src/lib/face/poses'
+import { inPose, POSE_TEXT, poseHint } from '../../src/lib/face/poses'
 import {
   CHALLENGE_TIMEOUT_MS, checkFrame, LIMITS, newChallenge, stepChallenge, YAW_SIGN, type FaceObs, type FrameObs,
 } from '../../src/lib/face/quality'
@@ -104,5 +104,16 @@ describe('fallback approval refusal text', () => {
   it('has Thai text for every server check and for a kiosk without a supervisor', () => {
     for (const k of ['employee_inactive', 'no_site', 'low_accuracy', 'outside_area', 'wrong_site']) expect(CHECK_FAILED_TEXT[k]).toBeTruthy()
     expect(serverText('kiosk has no active supervisor; ask HR')).toMatch(/ผู้ดูแล/)
+  })
+})
+
+describe('enrolment pose hint', () => {
+  it('never repeats the pose instruction and says when the turn is too far', () => {
+    for (const pose of ['front', 'left', 'right', 'up', 'down'] as const) {
+      expect(poseHint({ yaw: 0, pitch: 0 }, pose)).not.toContain(POSE_TEXT[pose])
+    }
+    expect(poseHint({ yaw: 0, pitch: 0.7 }, 'up')).toMatch(/มากเกินไป/)
+    expect(poseHint({ yaw: 0, pitch: 0.05 }, 'up')).toMatch(/อีกนิด/)
+    expect(poseHint({ yaw: 0, pitch: 0.7 }, 'up')).toMatch(/ก้ม\/เงย 40°/)
   })
 })

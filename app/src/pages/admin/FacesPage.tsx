@@ -5,7 +5,7 @@ import { useAuth } from '../../auth/AuthContext'
 import { FaceCamera, type FaceCameraHandle } from '../../components/FaceCamera'
 import { detectFrame, loadEngine, MODEL_ID } from '../../lib/face/engine'
 import { CHECK_FAILED_TEXT } from '../../lib/face/kioskApi'
-import { ENROLL_POSES, inPose, POSE_TEXT, type Pose } from '../../lib/face/poses'
+import { ENROLL_POSES, inPose, POSE_TEXT, poseHint, type Pose } from '../../lib/face/poses'
 import { checkFrame, ISSUE_TEXT } from '../../lib/face/quality'
 import { signedUrls } from '../../lib/selfie'
 import { supabase } from '../../lib/supabase'
@@ -243,7 +243,7 @@ function EnrollFlow({ target, onClose }: { target: Overview; onClose: () => void
         const frame = await detectFrame(video)
         const q = checkFrame(frame, false)
         if (!q.passed) setHint(ISSUE_TEXT[q.issues[0]])
-        else if (!inPose(frame.faces[0], pose)) setHint(POSE_TEXT[pose])
+        else if (!inPose(frame.faces[0], pose)) setHint(poseHint(frame.faces[0], pose))
         else if (frame.faces[0].embedding) {
           const f = frame.faces[0]
           setSamples((s) => [...s, { pose, embedding: f.embedding!, quality: { score: f.score, brightness: f.brightness, yaw: f.yaw, pitch: f.pitch } }])
@@ -300,7 +300,7 @@ function EnrollFlow({ target, onClose }: { target: Overview; onClose: () => void
       ) : (
         <div className="card">
           {!done && <FaceCamera ref={cam} ring={hint === 'บันทึกมุมนี้แล้ว' ? 'ok' : 'idle'} />}
-          <p className="msg info">{!ready ? 'กำลังโหลดโมเดล…' : done ? 'ครบทุกมุมแล้ว' : `มุมที่ ${samples.length + 1}/${ENROLL_POSES.length}: ${POSE_TEXT[ENROLL_POSES[samples.length]]} · ${hint}`}</p>
+          <p className="msg info">{!ready ? 'กำลังโหลดโมเดล…' : done ? 'ครบทุกมุมแล้ว' : `มุมที่ ${samples.length + 1}/${ENROLL_POSES.length}: ${POSE_TEXT[ENROLL_POSES[samples.length]]}${hint ? ` · ${hint}` : ''}`}</p>
           <p className="muted small">เก็บเฉพาะตัวเลขแม่แบบ ไม่เก็บรูปที่ใช้ลงทะเบียน และไม่ใช้เซลฟีเดิม</p>
           {error && <p className="error">{error}</p>}
           <div className="row">
