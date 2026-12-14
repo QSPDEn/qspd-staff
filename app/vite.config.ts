@@ -29,7 +29,7 @@ export default defineConfig({
       workbox: {
         // Cache only the app shell. Supabase API calls and selfies are never cached on the phone.
         navigateFallback: '/index.html',
-        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest,woff2}'],
         runtimeCaching: [],
       },
     }),
