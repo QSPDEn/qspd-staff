@@ -357,6 +357,23 @@ describe.skipIf(!url || !serviceKey)('face kiosk prototype against local Supabas
     })
     await p.kiosk.client.rpc('kiosk_cancel_match', { p_attempt_id: m.data.attempt_id, p_feedback: 'cancelled' })
 
+    // Scan method: 'quick' (default) accepts a still front face; 'head_turn' cannot be skipped by the device.
+    const who = await p.kiosk.client.rpc('kiosk_whoami')
+    expect(who.data.liveness_method).toBe('quick')
+    const byHr = await p.hr.client.from('face_settings').update({ liveness_method: 'head_turn' }).neq('id', '00000000-0000-0000-0000-000000000000').select()
+    expect(byHr.data ?? []).toEqual([]) // only an admin may change it
+    expect((await p.admin.client.from('face_settings').update({ liveness_method: 'head_turn' }).neq('id', '00000000-0000-0000-0000-000000000000')).error).toBeNull()
+    const quickOnly = await identify(p.kiosk, faceB.sample(0.35, 85), { p_liveness: { passed: true, method: 'steady' } })
+    expect(quickOnly.data.result).toBe('liveness_failed')
+    const turned = await identify(p.kiosk, faceB.sample(0.35, 86), { p_liveness: { passed: true, method: 'head_turn_prompt' } })
+    expect(turned.data.result).toBe('matched')
+    await p.kiosk.client.rpc('kiosk_cancel_match', { p_attempt_id: turned.data.attempt_id, p_feedback: 'cancelled' })
+    expect((await p.admin.client.from('face_settings').update({ liveness_method: 'quick' }).neq('id', '00000000-0000-0000-0000-000000000000')).error).toBeNull()
+    const quick = await identify(p.kiosk, faceB.sample(0.35, 87), { p_liveness: { passed: true, method: 'steady' } })
+    expect(quick.data.result).toBe('matched')
+    await p.kiosk.client.rpc('kiosk_cancel_match', { p_attempt_id: quick.data.attempt_id, p_feedback: 'cancelled' })
+    expect((await identify(p.kiosk, faceB.sample(0.35, 88), { p_liveness: { passed: false, method: 'steady' } })).data.result).toBe('liveness_failed')
+
     // kiosk2 is supervised by "sup"; when sup is no longer active the kiosk refuses until HR names someone else.
     expect((await identify(p.kiosk2, faceB.sample(0.35, 82))).error).toBeNull()
     await service.from('employees').update({ active: false }).eq('id', p.sup.employeeId!)

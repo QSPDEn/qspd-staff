@@ -4,6 +4,11 @@ import { LIMITS, YAW_SIGN, type FaceObs } from './quality'
 export type Pose = 'front' | 'left' | 'right' | 'up' | 'down'
 export const ENROLL_POSES: Pose[] = ['front', 'left', 'right', 'up', 'down']
 
+/** Arrow shown with the instruction on the camera image (the preview is mirrored, so left/right match the person). */
+export const POSE_ARROW: Record<Pose, string> = { front: '●', left: '⬅', right: '➡', up: '⬆', down: '⬇' }
+/** Where to draw the instruction so it can be read while holding the pose. */
+export const POSE_TEXT_AT: Record<Pose, 'top' | 'bottom'> = { front: 'top', left: 'top', right: 'top', up: 'top', down: 'bottom' }
+
 export const POSE_TEXT: Record<Pose, string> = {
   front: 'มองตรงเข้ากล้อง',
   left: 'หันซ้ายเล็กน้อย',

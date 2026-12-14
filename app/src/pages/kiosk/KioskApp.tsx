@@ -9,7 +9,8 @@ import {
   type ClockKind, type IdentifyResult, type KioskInfo,
 } from '../../lib/face/kioskApi'
 import {
-  CHALLENGE_TEXT, checkFrame, ISSUE_TEXT, newChallenge, stepChallenge, type ChallengeState, type FaceObs,
+  CHALLENGE_TEXT, checkFrame, ISSUE_TEXT, newChallenge, STEADY, stepChallenge, stepSteady, type ChallengeState, type FaceObs,
+  type SteadyState,
 } from '../../lib/face/quality'
 import { getPosition, type Position } from '../../lib/geo'
 import { timeText } from '../../lib/time'
@@ -45,6 +46,7 @@ export function KioskApp({ userId, onSignOut }: { userId: string; onSignOut: () 
   const kindRef = useRef(kind)
   useEffect(() => { viewRef.current = view; kindRef.current = kind }, [view, kind])
   const challenge = useRef<ChallengeState | null>(null)
+  const steady = useRef<SteadyState | null>(null)
   const frontFace = useRef<FaceObs | null>(null)
   const pending = useRef<Pending | null>(null)
   const position = useRef<Position | null>(null)
@@ -83,19 +85,22 @@ export function KioskApp({ userId, onSignOut }: { userId: string; onSignOut: () 
 
   const resetToScan = useCallback((hint = 'ยืนหน้ากล้องคนเดียว มองตรง') => {
     challenge.current = null
+    steady.current = null
     frontFace.current = null
     pending.current = null
     setView({ s: 'scan', hint, ok: false })
   }, [])
 
-  const runIdentify = useCallback(async (face: FaceObs, faceCount: number) => {
+  const runIdentify = useCallback(async (face: FaceObs, faceCount: number, method: 'steady' | 'head_turn_prompt') => {
     setView({ s: 'identifying' })
     const r = await identify({
       kind: kindRef.current, modelId: MODEL_ID, faceCount, embedding: face.embedding ?? null,
       quality: { passed: true, score: face.score, brightness: face.brightness, yaw: face.yaw, pitch: face.pitch },
       liveness: {
-        passed: info?.require_liveness ? challenge.current?.phase === 'passed' : true,
-        method: 'head_turn_prompt', challenge: challenge.current?.dir, antispoof: face.real, liveness: face.live,
+        // Device-side checks only; the server stores them as unverified reports.
+        passed: method === 'steady' ? (steady.current?.count ?? 0) >= STEADY.frames : challenge.current?.phase === 'passed',
+        method, challenge: method === 'head_turn_prompt' ? challenge.current?.dir : undefined,
+        steady_frames: method === 'steady' ? steady.current?.count : undefined, antispoof: face.real, liveness: face.live,
       },
     })
     if (!r.ok) {
@@ -111,7 +116,7 @@ export function KioskApp({ userId, onSignOut }: { userId: string; onSignOut: () 
     const video = cam.current?.video
     if (video) snapshot(video).then((b) => { if (pending.current) pending.current.photo = b }).catch(() => undefined)
     setView({ s: 'confirm', m: r.data, left: CONFIRM_SECONDS })
-  }, [info])
+  }, [])
 
   // Detection loop.
   useEffect(() => {
@@ -124,15 +129,21 @@ export function KioskApp({ userId, onSignOut }: { userId: string; onSignOut: () 
       if ((v.s === 'scan' || v.s === 'challenge') && video && video.readyState >= 2 && Date.now() >= cooldownUntil.current) {
         try {
           const frame = await detectFrame(video)
+          // The person may have pressed a button (e.g. fallback) while this frame was being analysed.
+          if (stop || !['scan', 'challenge'].includes(viewRef.current.s)) { timer = setTimeout(tick, SCAN_INTERVAL_MS); return }
           const inChallenge = challenge.current && challenge.current.phase !== 'front1'
           const q = checkFrame(frame, !inChallenge)
           if (!q.passed && !(inChallenge && q.faceCount === 1)) {
             challenge.current = null
+            steady.current = null
             setView({ s: 'scan', hint: ISSUE_TEXT[q.issues[0]], ok: false })
           } else {
             const face = frame.faces[0]
-            if (!info?.require_liveness) {
-              if (face.embedding) await runIdentify(face, q.faceCount)
+            if (info?.liveness_method !== 'head_turn') {
+              // Quick scan: straight, one face, held still for about a second.
+              steady.current = stepSteady(steady.current, face, frame.width)
+              if (steady.current.count >= STEADY.frames && face.embedding) await runIdentify(face, q.faceCount, 'steady')
+              else setView({ s: 'scan', hint: 'มองกล้องนิ่งๆ สักครู่…', ok: true })
             } else {
               const t = Date.now()
               challenge.current = stepChallenge(challenge.current ?? newChallenge(t), face.yaw, t)
@@ -140,7 +151,7 @@ export function KioskApp({ userId, onSignOut }: { userId: string; onSignOut: () 
                 if (q.passed && face.embedding) frontFace.current = face
               }
               if (challenge.current.phase === 'passed' && frontFace.current) {
-                await runIdentify(frontFace.current, 1)
+                await runIdentify(frontFace.current, 1, 'head_turn_prompt')
               } else if (challenge.current.phase === 'timeout') {
                 challenge.current = null
                 setView({ s: 'scan', hint: 'หมดเวลา ลองใหม่', ok: false })
@@ -224,7 +235,8 @@ export function KioskApp({ userId, onSignOut }: { userId: string; onSignOut: () 
         <span>{info?.name ?? 'จุดลงเวลา'} · {info?.site_name ?? ''}{info?.supervisor_name ? ` · ผู้ดูแล: ${info.supervisor_name}` : ''}</span>
         <span className={`pill ${kind}`}>{kind === 'in' ? 'เข้างาน' : 'ออกงาน'}</span>
       </header>
-      {showCam && <FaceCamera ref={cam} ring={ring} />}
+      {showCam && <FaceCamera ref={cam} ring={ring}
+        overlay={view.s === 'challenge' ? { text: view.text, at: 'top' } : view.s === 'scan' ? { text: view.hint, at: 'top' } : null} />}
 
       {view.s === 'loading' && <p className="msg info">{view.text}</p>}
       {view.s === 'off' && (

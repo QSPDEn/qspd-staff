@@ -66,7 +66,7 @@ async function call<T>(fn: string, args: Record<string, unknown>): Promise<Outco
 
 export type KioskInfo = {
   is_kiosk: boolean; kiosk_id?: string; name?: string; site_name?: string; supervisor_name?: string | null; enabled?: boolean
-  model_id?: string; embedding_dims?: number; require_liveness?: boolean; server_time: string
+  model_id?: string; embedding_dims?: number; require_liveness?: boolean; liveness_method?: 'quick' | 'head_turn'; server_time: string
 }
 
 export const whoami = () => call<KioskInfo>('kiosk_whoami', {})

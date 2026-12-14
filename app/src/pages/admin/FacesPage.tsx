@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../../auth/AuthContext'
 import { FaceCamera, type FaceCameraHandle } from '../../components/FaceCamera'
+import { beep } from '../../lib/face/beep'
 import { detectFrame, loadEngine, MODEL_ID } from '../../lib/face/engine'
 import { CHECK_FAILED_TEXT } from '../../lib/face/kioskApi'
-import { ENROLL_POSES, inPose, POSE_TEXT, poseHint, type Pose } from '../../lib/face/poses'
+import { ENROLL_POSES, inPose, POSE_ARROW, POSE_TEXT, POSE_TEXT_AT, poseHint, type Pose } from '../../lib/face/poses'
 import { checkFrame, ISSUE_TEXT } from '../../lib/face/quality'
 import { signedUrls } from '../../lib/selfie'
 import { supabase } from '../../lib/supabase'
@@ -38,6 +39,7 @@ export function FacesPage() {
   const [kiosks, setKiosks] = useState<Kiosk[]>([])
   const [sites, setSites] = useState<Site[]>([])
   const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [method, setMethod] = useState<'quick' | 'head_turn' | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [enrolling, setEnrolling] = useState<Overview | null>(null)
   const [lastPurge, setLastPurge] = useState<PurgeRun | null>(null)
@@ -48,7 +50,7 @@ export function FacesPage() {
       supabase.from('kiosk_manual_requests').select('*').eq('status', 'pending').order('requested_at'),
       supabase.from('kiosk_devices').select('id, name, site_id, supervisor_id, active, revoked_at').order('registered_at'),
       supabase.from('work_sites').select('id, name').eq('active', true),
-      supabase.from('face_settings').select('enabled').limit(1).maybeSingle(),
+      supabase.from('face_settings').select('enabled, liveness_method').limit(1).maybeSingle(),
       supabase.from('face_purge_runs').select('*').order('ran_at', { ascending: false }).limit(1).maybeSingle(),
     ])
     setLastPurge((pr.data ?? null) as PurgeRun | null)
@@ -59,6 +61,7 @@ export function FacesPage() {
     setKiosks((k.data ?? []) as Kiosk[])
     setSites((s.data ?? []) as Site[])
     setEnabled(f.data?.enabled ?? null)
+    setMethod((f.data?.liveness_method ?? null) as 'quick' | 'head_turn' | null)
     if (reqs.length) setPhotos(await signedUrls(reqs.map((r) => r.photo_path)).catch(() => ({})))
   }, [])
   useEffect(() => { load() }, [load])
@@ -99,6 +102,15 @@ export function FacesPage() {
             supabase.from('face_settings').update({ enabled: !enabled }).neq('id', '00000000-0000-0000-0000-000000000000'),
             enabled ? 'ปิดระบบแล้ว' : 'เปิดระบบแล้ว')}>{enabled ? 'ปิดระบบ' : 'เปิดระบบ'}</button>
         )}
+        <p>วิธีสแกนที่เครื่องลงเวลา: <b>{method === 'head_turn' ? 'หันศีรษะตามคำสั่ง' : method === 'quick' ? 'สแกนทันที (มองตรง นิ่ง ~1 วินาที)' : '—'}</b></p>
+        {isAdmin && method && (
+          <button className="secondary" onClick={() => {
+            const next = method === 'quick' ? 'head_turn' : 'quick'
+            if (next === 'quick' && !window.confirm('สแกนทันทีเร็วกว่า แต่กันการถือรูปหรือวิดีโอได้น้อยกว่าการหันศีรษะ (ซึ่งเองก็กันไม่ได้แน่นอน) ต้องมีผู้ดูแลเครื่องตลอด เปลี่ยนหรือไม่?')) return
+            run(supabase.from('face_settings').update({ liveness_method: next }).neq('id', '00000000-0000-0000-0000-000000000000'), 'เปลี่ยนวิธีสแกนแล้ว')
+          }}>{method === 'quick' ? 'เปลี่ยนเป็นหันศีรษะตามคำสั่ง' : 'เปลี่ยนเป็นสแกนทันที'}</button>
+        )}
+        <p className="muted small">ทั้งสองวิธีไม่ใช่การกันภาพปลอมที่เชื่อถือได้ แบบสแกนทันทีกันได้น้อยกว่า จึงต้องมีผู้ดูแลเครื่องทุกเครื่อง</p>
       </section>
 
       <section className="card">
@@ -248,6 +260,7 @@ function EnrollFlow({ target, onClose }: { target: Overview; onClose: () => void
           const f = frame.faces[0]
           setSamples((s) => [...s, { pose, embedding: f.embedding!, quality: { score: f.score, brightness: f.brightness, yaw: f.yaw, pitch: f.pitch } }])
           setHint('บันทึกมุมนี้แล้ว')
+          beep()
         }
       }
       timer = setTimeout(tick, 400)
@@ -299,7 +312,12 @@ function EnrollFlow({ target, onClose }: { target: Overview; onClose: () => void
         <div className="card"><p className="msg okm">{result}</p><button className="primary" onClick={onClose}>กลับ</button></div>
       ) : (
         <div className="card">
-          {!done && <FaceCamera ref={cam} ring={hint === 'บันทึกมุมนี้แล้ว' ? 'ok' : 'idle'} />}
+          {!done && (() => {
+            const pose = ENROLL_POSES[samples.length]
+            const saved = hint === 'บันทึกมุมนี้แล้ว'
+            return <FaceCamera ref={cam} ring={saved ? 'ok' : 'idle'}
+              overlay={ready && pose ? { text: saved ? '✓ บันทึกแล้ว' : `${POSE_ARROW[pose]} ${POSE_TEXT[pose]}`, at: POSE_TEXT_AT[pose] } : null} />
+          })()}
           <p className="msg info">{!ready ? 'กำลังโหลดโมเดล…' : done ? 'ครบทุกมุมแล้ว' : `มุมที่ ${samples.length + 1}/${ENROLL_POSES.length}: ${POSE_TEXT[ENROLL_POSES[samples.length]]}${hint ? ` · ${hint}` : ''}`}</p>
           <p className="muted small">เก็บเฉพาะตัวเลขแม่แบบ ไม่เก็บรูปที่ใช้ลงทะเบียน และไม่ใช้เซลฟีเดิม</p>
           {error && <p className="error">{error}</p>}

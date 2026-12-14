@@ -3,8 +3,11 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 export type FaceCameraHandle = { video: HTMLVideoElement | null }
 
 /** Front camera for kiosk / enrolment. Live camera only; never a gallery upload. */
-export const FaceCamera = forwardRef<FaceCameraHandle, { ring?: 'idle' | 'ok' | 'bad'; onError?: (m: string) => void }>(
-  function FaceCamera({ ring = 'idle', onError }, ref) {
+/** Large instruction drawn ON the video, where the eyes are while holding the pose (top when looking up, …). */
+export type CamOverlay = { text: string; at: 'top' | 'bottom' }
+
+export const FaceCamera = forwardRef<FaceCameraHandle, { ring?: 'idle' | 'ok' | 'bad'; overlay?: CamOverlay | null; onError?: (m: string) => void }>(
+  function FaceCamera({ ring = 'idle', overlay, onError }, ref) {
     const videoRef = useRef<HTMLVideoElement>(null)
     const [error, setError] = useState<string | null>(null)
     useImperativeHandle(ref, () => ({ get video() { return videoRef.current } }), [])
@@ -46,6 +49,7 @@ export const FaceCamera = forwardRef<FaceCameraHandle, { ring?: 'idle' | 'ok' | 
       <div className={`face-cam ring-${ring}`}>
         <video ref={videoRef} playsInline muted autoPlay className="mirror" />
         <div className="face-oval" />
+        {overlay && <div className={`cam-overlay at-${overlay.at}`} aria-live="polite">{overlay.text}</div>}
       </div>
     )
   },
@@ -56,3 +60,4 @@ export async function snapshot(video: HTMLVideoElement): Promise<Blob> {
   const { captureFrame } = await import('../lib/selfie')
   return captureFrame(video)
 }
+

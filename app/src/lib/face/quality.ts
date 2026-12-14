@@ -127,3 +127,29 @@ export const CHALLENGE_TEXT: Record<ChallengeDir, string> = {
   left: 'หันหน้าไปทางซ้ายของคุณช้า ๆ แล้วกลับมามองตรง',
   right: 'หันหน้าไปทางขวาของคุณช้า ๆ แล้วกลับมามองตรง',
 }
+
+// ---------------------------------------------------------------------------
+// "Quick" scan: one face, looking straight, held still for a moment. No head turn.
+// This only filters blurred / passing faces. It gives LESS protection against a photo or video than the
+// head-turn prompt (which is itself not reliable anti-spoofing), so a kiosk using it must be supervised.
+// ---------------------------------------------------------------------------
+export const STEADY = {
+  /** Consecutive good frames needed (about 0.9 s at 300 ms per frame). */
+  frames: 3,
+  /** Face centre may move at most this share of the frame width between frames. */
+  maxMove: 0.04,
+  /** Face size may change at most this share between frames. */
+  maxScale: 0.08,
+}
+
+export type SteadyState = { count: number; cx: number; cy: number; h: number }
+
+/** Feed every frame that passed checkFrame(…, true). Returns the new state; `count >= STEADY.frames` = ready. */
+export function stepSteady(prev: SteadyState | null, face: Pick<FaceObs, 'box'>, frameWidth: number): SteadyState {
+  const [x, y, w, h] = face.box
+  const next = { count: 1, cx: x + w / 2, cy: y + h / 2, h }
+  if (!prev) return next
+  const move = Math.hypot(next.cx - prev.cx, next.cy - prev.cy) / frameWidth
+  const scale = Math.abs(h - prev.h) / prev.h
+  return move <= STEADY.maxMove && scale <= STEADY.maxScale ? { ...next, count: prev.count + 1 } : next
+}

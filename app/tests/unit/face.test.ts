@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CHECK_FAILED_TEXT, isNetworkError, RESULT_TEXT, serverText } from '../../src/lib/face/kioskApi'
 import { inPose, POSE_TEXT, poseHint } from '../../src/lib/face/poses'
 import {
-  CHALLENGE_TIMEOUT_MS, checkFrame, LIMITS, newChallenge, stepChallenge, YAW_SIGN, type FaceObs, type FrameObs,
+  CHALLENGE_TIMEOUT_MS, checkFrame, LIMITS, newChallenge, STEADY, stepChallenge, stepSteady, YAW_SIGN, type FaceObs, type FrameObs,
 } from '../../src/lib/face/quality'
 import { cosine, syntheticFace } from '../../src/lib/face/synthetic'
 
@@ -115,5 +115,20 @@ describe('enrolment pose hint', () => {
     expect(poseHint({ yaw: 0, pitch: 0.7 }, 'up')).toMatch(/มากเกินไป/)
     expect(poseHint({ yaw: 0, pitch: 0.05 }, 'up')).toMatch(/อีกนิด/)
     expect(poseHint({ yaw: 0, pitch: 0.7 }, 'up')).toMatch(/ก้ม\/เงย 40°/)
+  })
+})
+
+describe('quick scan (hold still, no head turn)', () => {
+  const at = (x: number, h = 240) => ({ box: [x, 120, 240, h] as [number, number, number, number] })
+  it('needs a few consecutive still frames', () => {
+    let s = stepSteady(null, at(200), 640)
+    for (let i = 1; i < STEADY.frames; i++) s = stepSteady(s, at(200 + i * 3), 640)
+    expect(s.count).toBe(STEADY.frames)
+  })
+  it('starts again when the face moves or changes size', () => {
+    let s = stepSteady(null, at(200), 640)
+    s = stepSteady(s, at(200), 640)
+    expect(stepSteady(s, at(300), 640).count).toBe(1)
+    expect(stepSteady(s, at(200, 300), 640).count).toBe(1)
   })
 })

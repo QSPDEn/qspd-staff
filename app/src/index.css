@@ -118,3 +118,8 @@ tr.selected td { background: #eef4ff; }
 .thumb { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; }
 .actions button { margin: 2px; }
 .wrap { flex-wrap: wrap; }
+
+.cam-overlay { position: absolute; left: 0; right: 0; padding: 10px 12px; text-align: center; font-size: 1.6rem;
+  font-weight: 700; line-height: 1.3; color: #fff; background: rgba(0, 0, 0, 0.55); text-shadow: 0 1px 2px #000; }
+.cam-overlay.at-top { top: 0; }
+.cam-overlay.at-bottom { bottom: 0; }

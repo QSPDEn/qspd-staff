@@ -42,6 +42,11 @@ create table staff.face_settings (
   min_samples             integer not null default 3 check (min_samples between 1 and 10),
   match_ttl_seconds       integer not null default 60 check (match_ttl_seconds between 10 and 300),
   require_liveness        boolean not null default true,
+  -- What the kiosk asks the person to do before identifying (admin choice):
+  --  'quick'     = one face, straight, held still ~1 s (fast; WEAKER against a photo/video held up)
+  --  'head_turn' = also turn the head on a random prompt (slower; still NOT reliable anti-spoofing)
+  -- Neither is proof of a live person: every kiosk must be supervised (see docs/face-kiosk-th.md).
+  liveness_method         text not null default 'quick' check (liveness_method in ('quick', 'head_turn')),
   max_identify_per_minute integer not null default 30 check (max_identify_per_minute between 1 and 600),
   -- Retention (PROPOSED policy, see docs/face-biometric-notice-th.md; deleted daily by staff.face_purge_expired):
   -- templates of a person who left: this many days after left_on (or after being set inactive).
@@ -68,7 +73,7 @@ create policy face_settings_read on staff.face_settings for select to authentica
 create policy face_settings_update on staff.face_settings for update to authenticated
   using (staff.my_role() = 'admin') with check (staff.my_role() = 'admin');
 grant select, update (enabled, min_similarity, min_margin, duplicate_similarity, min_sample_consistency,
-  min_samples, match_ttl_seconds, require_liveness, max_identify_per_minute,
+  min_samples, match_ttl_seconds, require_liveness, liveness_method, max_identify_per_minute,
   retention_days_after_leaving, pending_review_days, match_log_days) on staff.face_settings to authenticated;
 grant all on staff.face_settings to service_role;
 
@@ -947,6 +952,7 @@ begin
     'site_name', v_site.name, 'enabled', v_s.enabled, 'model_id', v_s.model_id,
     'supervisor_name', coalesce(v_sup.nickname, v_sup.full_name),
     'embedding_dims', v_s.embedding_dims, 'require_liveness', v_s.require_liveness,
+    'liveness_method', v_s.liveness_method,
     'server_time', now());
 end
 $$;
@@ -1020,7 +1026,9 @@ begin
     v_result := 'multi_face';
   elsif coalesce((p_quality ->> 'passed')::boolean, false) is not true then
     v_result := 'low_quality';
-  elsif s.require_liveness and coalesce((p_liveness ->> 'passed')::boolean, false) is not true then
+  elsif s.require_liveness and (coalesce((p_liveness ->> 'passed')::boolean, false) is not true
+        -- the device must have run the step the admin chose (head turn cannot be skipped by an old client)
+        or (s.liveness_method = 'head_turn' and p_liveness ->> 'method' is distinct from 'head_turn_prompt')) then
     v_result := 'liveness_failed';
   end if;
 
