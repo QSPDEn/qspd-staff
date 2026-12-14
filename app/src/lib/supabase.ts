@@ -1,6 +1,8 @@
 import { createClient } from '@supabase/supabase-js'
 
-const url = import.meta.env.VITE_SUPABASE_URL as string | undefined
+const rawUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined
+// A path such as "/sb" (test-only iPhone preview) means "this site's own origin + path".
+const url = rawUrl?.startsWith('/') ? `${window.location.origin}${rawUrl}` : rawUrl
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
 
 export const configMissing = !url || !key

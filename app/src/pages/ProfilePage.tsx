@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useAuth } from '../auth/AuthContext'
+import { MyFaceConsent } from '../components/MyFaceConsent'
 import { supabase } from '../lib/supabase'
 import { errorText, ROLE_LABEL } from '../lib/text'
 
@@ -30,6 +31,7 @@ export function ProfilePage() {
           <dt>สิทธิ์</dt><dd>{ROLE_LABEL[employee.role]}</dd>
         </dl>
       </section>
+      <MyFaceConsent />
       <form className="card" onSubmit={change}>
         <h2>เปลี่ยนรหัสผ่าน</h2>
         <label>รหัสผ่านใหม่<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" /></label>

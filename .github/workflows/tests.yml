@@ -73,3 +73,5 @@ jobs:
         run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -f supabase/tests/payroll_worksheet_test.sql
       - name: Payroll concurrency checks (two real sessions on the same debt)
         run: DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres" bash supabase/tests/payroll_concurrency_test.sh
+      - name: Clock-in concurrency checks (kiosk, phone and fallback approval for one employee in two sessions)
+        run: DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres" bash supabase/tests/face_kiosk_concurrency_test.sh
