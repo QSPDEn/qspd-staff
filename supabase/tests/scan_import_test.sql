@@ -47,6 +47,9 @@ insert into staff.employees (employee_code, full_name, role, user_id, can_payrol
   ('99000004', 'Payroll', 'employee', '00000000-0000-0000-0000-0000000000a3', true, 'Office'),
   ('99000005', 'Lead', 'supervisor', '00000000-0000-0000-0000-0000000000a4', false, 'Line');
 
+-- Start from empty scanner tables inside this transaction (other test suites may have imported first; rolled back at the end).
+truncate staff.scan_import_conflicts, staff.scan_import_rows, staff.scan_import_batches;
+
 set role authenticated;
 
 -- Rights ------------------------------------------------------------------------
@@ -89,8 +92,8 @@ select pg_temp.eq((pg_temp.imp('attendance_report', 'f1',
   null, '2026-11-02', '2026-11-03', false) ->> 'ok'), 'true', 'report imported');
 select pg_temp.eq((select count(*) from staff.scan_import_rows where state = 'active')::int, 4, 'four active rows');
 select pg_temp.eq((select absent_flag from staff.scan_import_rows where scanner_code = '99000003'), true, 'scanner absent flag stored as stated');
-select pg_temp.eq((select count(*) from staff.day_statuses)::int, 0, 'no day status (absence) is written');
-select pg_temp.eq((select count(*) from staff.attendance_logs)::int, 0, 'no clock-in rows are created');
+select pg_temp.eq((select count(*) from staff.day_statuses d join staff.employees e on e.id = d.employee_id where e.employee_code like '990000%')::int, 0, 'no day status (absence) is written');
+select pg_temp.eq((select count(*) from staff.attendance_logs a join staff.employees e on e.id = a.employee_id where e.employee_code like '990000%')::int, 0, 'no clock-in rows are created');
 select pg_temp.eq((select employee_id is null from staff.scan_import_rows where scanner_code = '12345678'), true, 'unknown code kept unmatched (no name matching)');
 -- File-level duplicate
 select pg_temp.eq((pg_temp.imp('attendance_report', 'f1', jsonb_build_array(pg_temp.rep(3, '99000002', '2026-11-02', '08:10', '17:40')),
@@ -134,7 +137,7 @@ select pg_temp.eq((pg_temp.imp('daily_summary', 'd1', '[
   {"row":1,"sheet":"Absent","group":"presence","kind":"not_scanned","code":"99000003","raw":[1,"99000003","x"]},
   {"row":2,"sheet":"Late","group":"late","kind":"late","code":"99000002","late_minutes":"3","late_raw":"สาย 00:03","raw":[]}]',
   '2026-11-05', null, null, false) -> 'summary') @> '{"active": 3}', true, 'daily summary imported with HR date');
-select pg_temp.eq((select count(*) from staff.day_statuses)::int, 0, 'Absent sheet is not an absence');
+select pg_temp.eq((select count(*) from staff.day_statuses d join staff.employees e on e.id = d.employee_id where e.employee_code like '990000%')::int, 0, 'Absent sheet is not an absence');
 select pg_temp.eq((pg_temp.imp('daily_summary', 'd9', '[
   {"row":1,"sheet":"Absent","group":"presence","kind":"not_scanned","code":"99000003","in_time":"08:00","raw":[]}]',
   '2026-11-05', null, null, true) -> 'errors' -> 0 ->> 'message') like '%ยังไม่สแกน%', true, 'not-scanned row may not carry a time');

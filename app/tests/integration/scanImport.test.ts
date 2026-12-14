@@ -11,7 +11,7 @@ const run = 's' + Date.now().toString(36)
 const PASSWORD = 'Test-password-123'
 const opts = { db: { schema: 'staff' }, auth: { persistSession: false, autoRefreshToken: false } }
 const service = createClient(url, serviceKey, opts)
-const base = 90_000_000 + Math.floor(Math.random() * 9_000_000)
+const base = 91_000_000 + Math.floor(Math.random() * 7_000_000)   // stays below the 99000xxx codes of the SQL checks
 const code = (n: number) => String(base + n)
 const sha = (s: string) => Array.from(s.padEnd(64, '0').slice(0, 64)).map((c) => (c.charCodeAt(0) % 16).toString(16)).join('')
 
