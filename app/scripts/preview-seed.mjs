@@ -3,10 +3,14 @@
 //   cd app && node scripts/preview-seed.mjs        (after: npx supabase start && npx supabase db reset)
 // Writes app/.env.local for `npm run dev` (URL + anon key only; the service key never goes into the web app).
 import { execSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { createClient } from '@supabase/supabase-js'
 
-const PASSWORD = 'Test-password-123'
+// --random-password: for the iPhone preview, whose temporary HTTPS link is reachable from the internet,
+// every test account gets a new random password (printed below). Otherwise the fixed notebook password.
+const RANDOM = process.argv.includes('--random-password')
+const PASSWORD = RANDOM ? `Qk-${randomBytes(9).toString('base64url')}` : 'Test-password-123'
 const DOMAIN = 'staff.qspd.local'
 
 const status = JSON.parse(execSync('npx -y supabase@3.5.0 status -o json', { cwd: '..', encoding: 'utf8' }))
@@ -24,7 +28,10 @@ async function user(code) {
   if (error && !/already/i.test(error.message)) throw error
   if (data?.user) return data.user.id
   const { data: list } = await service.auth.admin.listUsers({ perPage: 1000 })
-  return list.users.find((u) => u.email === email).id
+  const id = list.users.find((u) => u.email === email).id
+  const upd = await service.auth.admin.updateUserById(id, { password: PASSWORD }) // keep the printed password true
+  if (upd.error) throw upd.error
+  return id
 }
 
 const SITE = { name: 'จุดทดสอบ (Notebook)', latitude: 13.7563, longitude: 100.5018, radius_m: 5000, max_accuracy_m: 1000 }
@@ -70,8 +77,10 @@ const f = await service.from('face_settings').update({ enabled: true }).neq('id'
 if (f.error) throw f.error
 
 writeFileSync('.env.local', `VITE_SUPABASE_URL=${url}\nVITE_SUPABASE_ANON_KEY=${status.ANON_KEY}\nVITE_LOGIN_EMAIL_DOMAIN=${DOMAIN}\n`)
+// iPhone preview build: Supabase through the same HTTPS origin (vite preview proxies /sb to the local stack).
+writeFileSync('.env.iphone.local', `VITE_SUPABASE_URL=/sb\nVITE_SUPABASE_ANON_KEY=${status.ANON_KEY}\nVITE_LOGIN_EMAIL_DOMAIN=${DOMAIN}\n`)
 console.log(`Local test data ready (password for every account: ${PASSWORD})
   T-ADMIN  admin            T-HR  HR + enrols faces     T-HR2  HR + reviews
   T-001..T-003  test employees (no faces yet)          KIOSK1  kiosk device (supervisor T-HR)
   Work site "จุดทดสอบ (Notebook)" radius 5 km: log in as T-HR > สถานที่ and set it to your current position.
-Next: npm run dev  then open http://localhost:5173`)
+Next: npm run dev  then open http://localhost:5173  (iPhone: npm run preview:iphone, see docs/face-kiosk-iphone-preview-th.md)`)

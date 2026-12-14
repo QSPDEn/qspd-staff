@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
-    "preview:seed": "node scripts/preview-seed.mjs"
+    "preview:seed": "node scripts/preview-seed.mjs",
+    "preview:iphone": "node scripts/copy-face-models.mjs && tsc -b && vite build --mode iphone && vite preview --mode iphone --port 4173 --strictPort"
   },
   "dependencies": {
     "@fontsource/noto-sans-thai": "^5.3.1",
