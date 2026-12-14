@@ -4,6 +4,8 @@ import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  // iPhone 7 stays on iOS 15 (Safari 15). Vite 8's default target is Safari/iOS 16.4, so name 15 explicitly.
+  build: { target: ['es2020', 'safari15', 'ios15', 'chrome111', 'edge111', 'firefox114'] },
   plugins: [
     react(),
     VitePWA({
@@ -30,6 +32,8 @@ export default defineConfig({
         // Cache only the app shell. Supabase API calls and selfies are never cached on the phone.
         navigateFallback: '/index.html',
         globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'],
+        // The face engine (about 1.5 MB) is for the kiosk only; employees' phones never pre-download it.
+        globIgnores: ['**/human.esm-*.js', 'face-models/**'],
         runtimeCaching: [],
       },
     }),
