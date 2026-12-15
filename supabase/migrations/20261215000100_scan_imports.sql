@@ -97,6 +97,10 @@ create table staff.scan_import_conflicts (
   existing_id  uuid not null references staff.scan_import_rows (id),
   incoming_id  uuid not null references staff.scan_import_rows (id),
   kind         text not null check (kind in ('progression', 'contradiction')),
+  -- import  = a new file differs from the row in use.
+  -- recheck = HR chose another row (or cancelled an import), and this row, which had matched the old row,
+  --           now differs from the row in use. It is shown to HR again; it never replaces anything by itself.
+  origin       text not null default 'import' check (origin in ('import', 'recheck')),
   differences  jsonb not null,
   status       text not null default 'pending' check (status in ('pending', 'accepted_new', 'kept_existing', 'void')),
   created_at   timestamptz not null default now(),
@@ -189,7 +193,7 @@ $$;
 
 -- Give one row its state relative to the current active row of the same date + code + group.
 -- Caller holds staff.scan_lock().
-create function staff.scan_place(p_row_id uuid) returns text
+create function staff.scan_place(p_row_id uuid, p_origin text default 'import') returns text
 language plpgsql security definer set search_path = '' as $$
 declare
   r staff.scan_import_rows;
@@ -227,7 +231,7 @@ begin
     end if;
   end loop;
   update staff.scan_import_rows set state = 'pending_conflict', duplicate_of = null where id = r.id;
-  insert into staff.scan_import_conflicts (existing_id, incoming_id, kind, differences) values (a.id, r.id, v_kind, v_diff);
+  insert into staff.scan_import_conflicts (existing_id, incoming_id, kind, differences, origin) values (a.id, r.id, v_kind, v_diff, p_origin);
   return 'pending_conflict';
 end
 $$;
@@ -455,14 +459,16 @@ begin
     update staff.scan_import_rows set state = 'active' where id = inc.id;
     update staff.scan_import_conflicts set status = 'accepted_new', resolved_by = staff.current_employee_id(), resolved_at = now(),
       note = nullif(trim(coalesce(p_note, '')), '') where id = c.id returning * into c;
-    -- Rows that were compared with the old row are compared again with the new one.
+    -- Rows that were compared with, or matched, the old row are compared again with the new one. A row that
+    -- matched the old row now differs from the new one, so it goes back to HR as a 'recheck' conflict:
+    -- nothing is overwritten or marked superseded without HR's decision.
     for v_other in select * from staff.scan_import_conflicts where existing_id = ex.id and status = 'pending' for update loop
       update staff.scan_import_conflicts set status = 'void', resolved_by = staff.current_employee_id(), resolved_at = now(),
         note = 'เทียบใหม่กับข้อมูลที่เลือกใช้' where id = v_other.id;
-      perform staff.scan_place(v_other.incoming_id);
+      perform staff.scan_place(v_other.incoming_id, 'recheck');
     end loop;
     for v_dup in select id from staff.scan_import_rows where duplicate_of = ex.id and state = 'duplicate' for update loop
-      perform staff.scan_place(v_dup);
+      perform staff.scan_place(v_dup, 'recheck');
     end loop;
   else
     update staff.scan_import_rows set state = 'rejected' where id = inc.id;
@@ -523,7 +529,7 @@ begin
 
   for v_id in select distinct u from unnest(v_replace) u loop
     if exists (select 1 from staff.scan_import_rows where id = v_id and batch_id <> b.id and state in ('duplicate', 'pending_conflict')) then
-      perform staff.scan_place(v_id);
+      perform staff.scan_place(v_id, 'recheck');
       v_re := v_re + 1;
     end if;
   end loop;
@@ -552,7 +558,7 @@ grant select on staff.scan_import_batches, staff.scan_import_rows, staff.scan_im
 grant all on staff.scan_import_batches, staff.scan_import_rows, staff.scan_import_conflicts to service_role;
 
 revoke all on function staff.scan_import_guard(), staff.scan_row_values(staff.scan_import_rows),
-  staff.scan_row_fingerprint(staff.scan_import_rows), staff.scan_lock(), staff.scan_place(uuid),
+  staff.scan_row_fingerprint(staff.scan_import_rows), staff.scan_lock(), staff.scan_place(uuid, text),
   staff.scan_time(jsonb, text), staff.scan_int(jsonb, text) from public, anon, authenticated;
 revoke all on function staff.scan_date_locked(date),
   staff.import_scan_file(text, text, text, integer, jsonb, date, date, date, jsonb, jsonb, jsonb, boolean),

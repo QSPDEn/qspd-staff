@@ -167,6 +167,58 @@ select pg_temp.eq((select r.state from staff.scan_import_rows r join staff.scan_
 select pg_temp.eq((select r.state from staff.scan_import_rows r join staff.scan_import_batches b on b.id = r.batch_id where b.file_name = 'g3.xlsx'),
   'pending_conflict', 'third file goes back to HR as a conflict');
 
+-- Same file again, a re-saved copy, then an updated file: after HR picks the updated rows, the re-saved copy
+-- (which matched the old rows) comes back to HR as 'recheck' conflicts; nothing is replaced automatically.
+select pg_temp.eq((pg_temp.imp('attendance_report', 'h1', jsonb_build_array(pg_temp.rep(3, '99000002', '2026-11-12', '08:00', null),
+  pg_temp.rep(4, '99000003', '2026-11-12', '08:05', null)), null, '2026-11-12', '2026-11-12', false) -> 'summary') @> '{"active": 2}', true, 'h1 imported');
+select pg_temp.eq((pg_temp.imp('attendance_report', 'h1', jsonb_build_array(pg_temp.rep(3, '99000002', '2026-11-12', '08:00', null),
+  pg_temp.rep(4, '99000003', '2026-11-12', '08:05', null)), null, '2026-11-12', '2026-11-12', false) ->> 'ok'), 'false', 'same file again refused');
+select pg_temp.eq((pg_temp.imp('attendance_report', 'h2', jsonb_build_array(pg_temp.rep(3, '99000002', '2026-11-12', '08:00', null),
+  pg_temp.rep(4, '99000003', '2026-11-12', '08:05', null)), null, '2026-11-12', '2026-11-12', false) -> 'summary') @> '{"active": 0, "duplicate": 2}', true, 're-saved copy = duplicates');
+select pg_temp.eq((pg_temp.imp('attendance_report', 'h3', jsonb_build_array(pg_temp.rep(3, '99000002', '2026-11-12', '08:00', '17:40'),
+  pg_temp.rep(4, '99000003', '2026-11-12', '08:05', '17:35')), null, '2026-11-12', '2026-11-12', false) -> 'summary') @> '{"active": 0, "pending_conflict": 2}', true, 'updated file -> 2 conflicts');
+select pg_temp.eq((select string_agg(distinct c.origin || ':' || c.kind, ',') from staff.scan_import_conflicts c
+  join staff.scan_import_rows r on r.id = c.incoming_id where c.status = 'pending' and r.data_date = '2026-11-12'), 'import:progression', 'conflicts from the import');
+do $$ declare v uuid; begin
+  for v in select c.id from staff.scan_import_conflicts c
+  join staff.scan_import_rows r on r.id = c.incoming_id where c.status = 'pending' and r.data_date = '2026-11-12' loop
+    perform staff.resolve_scan_conflict(v, true, 'รายงานเย็น');
+  end loop;
+end $$;
+create temp table h_states on commit drop as
+  select b.file_name, r.scanner_code, r.state from staff.scan_import_rows r join staff.scan_import_batches b on b.id = r.batch_id
+  where r.data_date = '2026-11-12';
+select pg_temp.eq((select string_agg(file_name || '/' || state, ',' order by file_name) from h_states where scanner_code = '99000002'),
+  'h1.xlsx/superseded,h2.xlsx/pending_conflict,h3.xlsx/active', 'after choosing h3: h1 superseded, copy h2 waits for HR');
+select pg_temp.eq((select string_agg(c.origin || ':' || c.kind || ':' || eb.file_name || '>' || ib.file_name, ',') from staff.scan_import_conflicts c
+  join staff.scan_import_rows e on e.id = c.existing_id join staff.scan_import_batches eb on eb.id = e.batch_id
+  join staff.scan_import_rows i on i.id = c.incoming_id join staff.scan_import_batches ib on ib.id = i.batch_id
+  where c.status = 'pending' and i.scanner_code = '99000002' and i.data_date = '2026-11-12'), 'recheck:contradiction:h3.xlsx>h2.xlsx', 'recheck conflict against the chosen row');
+select pg_temp.eq((select count(*) from staff.scan_import_conflicts c join staff.scan_import_rows i on i.id = c.incoming_id
+  where c.status = 'pending' and c.origin = 'recheck' and i.data_date = '2026-11-12')::int, 2, 'both copies wait for HR');
+-- HR keeps the updated row for one person, and goes back to the copy for the other
+do $$ declare v uuid; begin
+  for v in select c.id from staff.scan_import_conflicts c
+  join staff.scan_import_rows i on i.id = c.incoming_id where c.status = 'pending' and i.scanner_code = '99000002' and i.data_date = '2026-11-12' loop
+    perform staff.resolve_scan_conflict(v, false, 'ใช้รายงานเย็น');
+  end loop;
+end $$;
+do $$ declare v uuid; begin
+  for v in select c.id from staff.scan_import_conflicts c
+  join staff.scan_import_rows i on i.id = c.incoming_id where c.status = 'pending' and i.scanner_code = '99000003' and i.data_date = '2026-11-12' loop
+    perform staff.resolve_scan_conflict(v, true, 'ยังไม่ได้ออกจริง');
+  end loop;
+end $$;
+select pg_temp.eq((select string_agg(b.file_name || '/' || r.state, ',' order by b.file_name) from staff.scan_import_rows r
+  join staff.scan_import_batches b on b.id = r.batch_id where r.data_date = '2026-11-12' and r.scanner_code = '99000002'),
+  'h1.xlsx/superseded,h2.xlsx/rejected,h3.xlsx/active', 'kept the updated row');
+select pg_temp.eq((select string_agg(b.file_name || '/' || r.state, ',' order by b.file_name) from staff.scan_import_rows r
+  join staff.scan_import_batches b on b.id = r.batch_id where r.data_date = '2026-11-12' and r.scanner_code = '99000003'),
+  'h1.xlsx/superseded,h2.xlsx/active,h3.xlsx/superseded', 'HR went back to the copy');
+select pg_temp.eq((select count(*) from staff.scan_import_conflicts c join staff.scan_import_rows i on i.id = c.incoming_id
+  where c.status = 'pending' and i.data_date = '2026-11-12')::int, 0, 'nothing left pending for 12 Nov');
+select pg_temp.eq((select count(*) from staff.scan_import_rows where data_date = '2026-11-12' and state = 'active')::int, 2, 'one active row per person');
+
 -- Read rights: employee sees own rows only, supervisor sees own department, payroll sees all
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000a2');
 select pg_temp.eq((select count(*) from staff.scan_import_rows where scanner_code <> '99000002')::int, 0, 'employee sees only own rows');

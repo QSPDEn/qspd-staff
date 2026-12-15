@@ -18,7 +18,7 @@ type Emp = { id: string; employee_code: string; full_name: string }
 type Row = { id: string; data_date: string; scanner_code: string; employee_id: string | null; row_group: string; kind: string; sheet: string; row_number: number
   in_time: string | null; out_time: string | null; late_minutes: number | null; ot_minutes: number | null; absent_flag: boolean; state: string
   batch?: { file_name: string } | null }
-type Conflict = { id: string; kind: string; differences: Record<string, { existing: unknown; incoming: unknown }>; created_at: string
+type Conflict = { id: string; kind: string; origin: 'import' | 'recheck'; differences: Record<string, { existing: unknown; incoming: unknown }>; created_at: string
   existing: Row; incoming: Row }
 type Batch = { id: string; source_type: SourceType; file_name: string; data_date: string | null; date_from: string; date_to: string; status: string
   summary: Summary | null; confirmed_at: string; cancelled_at: string | null; cancel_reason: string | null; warnings: string[] }
@@ -194,7 +194,7 @@ function ConflictsTab({ name, onChange, setMsg }: { name: (id: string | null) =>
   const [busy, setBusy] = useState(false)
   const load = useCallback(async () => {
     const r = await supabase.from('scan_import_conflicts')
-      .select(`id, kind, differences, created_at, existing:existing_id(${ROW_COLS}), incoming:incoming_id(${ROW_COLS})`)
+      .select(`id, kind, origin, differences, created_at, existing:existing_id(${ROW_COLS}), incoming:incoming_id(${ROW_COLS})`)
       .eq('status', 'pending').order('created_at').limit(200)
     if (r.error) setMsg({ ok: false, text: errorText(r.error) })
     setItems((r.data ?? []) as unknown as Conflict[])
@@ -204,7 +204,7 @@ function ConflictsTab({ name, onChange, setMsg }: { name: (id: string | null) =>
     setBusy(true)
     const r = await supabase.rpc('resolve_scan_conflict', { p_conflict_id: c.id, p_accept_new: acceptNew, p_note: notes[c.id] ?? null })
     setBusy(false)
-    setMsg(r.error ? { ok: false, text: errorText(r.error) } : { ok: true, text: acceptNew ? 'ใช้ข้อมูลใหม่แล้ว ข้อมูลเดิมเก็บไว้เป็น “ถูกแทน”' : 'คงข้อมูลเดิมแล้ว ข้อมูลใหม่เก็บไว้เป็น “HR คงข้อมูลเดิม”' })
+    setMsg(r.error ? { ok: false, text: errorText(r.error) } : { ok: true, text: acceptNew ? 'ใช้ข้อมูลที่รอตัดสินแล้ว ข้อมูลที่เคยใช้เก็บไว้เป็น “ถูกแทน” · แถวที่เคยตรงกับข้อมูลนั้นจะขึ้นเป็นรายการตรวจซ้ำให้เลือกอีกครั้ง' : 'คงข้อมูลที่ใช้อยู่แล้ว อีกแถวเก็บไว้เป็น “HR คงข้อมูลเดิม”' })
     await load(); await onChange()
   }
   if (!items) return <p className="muted">กำลังโหลด…</p>
@@ -216,12 +216,13 @@ function ConflictsTab({ name, onChange, setMsg }: { name: (id: string | null) =>
         <div key={c.id} className="card">
           <p><b>{c.existing.scanner_code}</b> {name(c.existing.employee_id)} · {dateText(c.existing.data_date)} · {KIND_LABEL[c.existing.kind] ?? c.existing.row_group}
             {' '}· <span className={c.kind === 'progression' ? 'muted' : 'warn'}>{c.kind === 'progression' ? 'ข้อมูลเพิ่มขึ้นตามเวลา (เช่น รายงานเย็นมีเวลาออกแล้ว)' : 'ข้อมูลไม่ตรงกัน'}</span></p>
-          <table className="small"><thead><tr><th></th><th>เดิม ({c.existing.batch?.file_name})</th><th>ใหม่ ({c.incoming.batch?.file_name})</th></tr></thead>
+          {c.origin === 'recheck' && <p className="warn small">ตรวจซ้ำ: แถวนี้เคยตรงกับข้อมูลที่ถูกเปลี่ยนไปแล้ว ตอนนี้ไม่ตรงกับข้อมูลที่ใช้อยู่ ระบบจึงให้ HR เลือกอีกครั้ง (ไม่เปลี่ยนเอง)</p>}
+          <table className="small"><thead><tr><th></th><th>ที่ใช้อยู่ตอนนี้ ({c.existing.batch?.file_name})</th><th>รอ HR ตัดสิน ({c.incoming.batch?.file_name})</th></tr></thead>
             <tbody>{Object.entries(c.differences).map(([k, v]) => <tr key={k}><td>{FIELD_LABEL[k] ?? k}</td><td>{show(v.existing)}</td><td><b>{show(v.incoming)}</b></td></tr>)}</tbody></table>
           <div className="row toolbar">
             <input placeholder="หมายเหตุ (ถ้ามี)" value={notes[c.id] ?? ''} onChange={(e) => setNotes({ ...notes, [c.id]: e.target.value })} />
-            <button className="primary" disabled={busy} onClick={() => decide(c, true)}>ใช้ข้อมูลใหม่</button>
-            <button className="secondary" disabled={busy} onClick={() => decide(c, false)}>คงข้อมูลเดิม</button>
+            <button className="primary" disabled={busy} onClick={() => decide(c, true)}>ใช้ข้อมูลที่รอตัดสิน</button>
+            <button className="secondary" disabled={busy} onClick={() => decide(c, false)}>คงข้อมูลที่ใช้อยู่</button>
           </div>
         </div>
       ))}

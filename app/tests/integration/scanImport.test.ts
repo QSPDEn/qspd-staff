@@ -89,6 +89,30 @@ describe.skipIf(!url || !serviceKey)('scanner file import', () => {
     expect(active.data?.out_time).toBe('17:40:00')
   })
 
+  it('same file again is refused; after HR picks an updated row, an earlier copy comes back to HR instead of being replaced', async () => {
+    const first = [line(P.soth.code, day(5), '08:00', null)]
+    expect((await P.shr.client.rpc('import_scan_file', args('d1.xlsx', first, false))).data.summary).toMatchObject({ active: 1 })
+    expect((await P.shr.client.rpc('import_scan_file', args('d1.xlsx', first, false))).data.ok).toBe(false)
+    expect((await P.shr.client.rpc('import_scan_file', args('d2-resaved.xlsx', first, false))).data.summary).toMatchObject({ duplicate: 1 })
+    expect((await P.shr.client.rpc('import_scan_file', args('d3-updated.xlsx', [line(P.soth.code, day(5), '08:00', '17:50')], false))).data.summary)
+      .toMatchObject({ pending_conflict: 1 })
+    const pending = async () => ((await P.shr.client.from('scan_import_conflicts')
+      .select('id, origin, kind, incoming:incoming_id(scanner_code, data_date, batch:batch_id(file_name))').eq('status', 'pending')).data ?? [])
+      .filter((c) => { const i = c.incoming as unknown as { scanner_code: string; data_date: string }; return i.scanner_code === P.soth.code && i.data_date === day(5) })
+    const [c1] = await pending()
+    expect(c1.origin).toBe('import')
+    expect((await P.shr.client.rpc('resolve_scan_conflict', { p_conflict_id: c1.id, p_accept_new: true, p_note: 'รายงานเย็น' })).error).toBeNull()
+    const again = await pending()
+    expect(again).toHaveLength(1)
+    expect(again[0]).toMatchObject({ origin: 'recheck', kind: 'contradiction' })
+    expect((again[0].incoming as unknown as { batch: { file_name: string } }).batch.file_name).toBe('d2-resaved.xlsx')
+    const rows = await P.shr.client.from('scan_import_rows').select('state, batch:batch_id(file_name)').eq('scanner_code', P.soth.code).eq('data_date', day(5))
+    const states = Object.fromEntries((rows.data ?? []).map((r) => [(r.batch as unknown as { file_name: string }).file_name, r.state]))
+    expect(states).toEqual({ 'd1.xlsx': 'superseded', 'd2-resaved.xlsx': 'pending_conflict', 'd3-updated.xlsx': 'active' })
+    expect((await P.shr.client.rpc('resolve_scan_conflict', { p_conflict_id: again[0].id, p_accept_new: false, p_note: 'ยืนยันรายงานเย็น' })).error).toBeNull()
+    expect(await pending()).toEqual([])
+  })
+
   it('employees see only their own rows, a supervisor only their department', async () => {
     const own = await P.semp.client.from('scan_import_rows').select('scanner_code').in('scanner_code', [P.semp.code, P.soth.code])
     expect(new Set((own.data ?? []).map((r) => r.scanner_code))).toEqual(new Set([P.semp.code]))
