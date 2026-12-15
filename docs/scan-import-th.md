@@ -27,6 +27,6 @@
 - สิทธิ์: HR/ผู้ดูแลระบบนำเข้า ตัดสิน และยกเลิก · Payroll ดูได้ · หัวหน้าดูได้เฉพาะคนในแผนกตัวเอง · พนักงานเห็นเฉพาะของตัวเอง · ทุกการนำเข้า ตัดสิน และยกเลิกอยู่ใน audit log
 
 ## ไฟล์ที่เกี่ยวข้อง
-- `supabase/migrations/20261214000100_scan_imports.sql` ตาราง สิทธิ์ และฟังก์ชัน `import_scan_file`, `resolve_scan_conflict`, `cancel_scan_batch`
+- `supabase/migrations/20261215000100_scan_imports.sql` ตาราง สิทธิ์ และฟังก์ชัน `import_scan_file`, `resolve_scan_conflict`, `cancel_scan_batch`
 - `app/src/lib/scanImport.ts` ตัวอ่านไฟล์ · `app/src/pages/admin/ScanImportPage.tsx` หน้าจอ
 - เทสต์: `app/tests/unit/scanImport.test.ts`, `app/tests/integration/scanImport.test.ts`, `supabase/tests/scan_import_test.sql` (ข้อมูลสังเคราะห์ทั้งหมด)

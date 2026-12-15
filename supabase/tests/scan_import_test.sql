@@ -1,4 +1,4 @@
--- Local SQL checks for 20261214000100_scan_imports.sql (run on a throw-away database, never on production).
+-- Local SQL checks for 20261215000100_scan_imports.sql (run on a throw-away database, never on production).
 -- Usage: psql -v ON_ERROR_STOP=1 -f scan_import_test.sql   (after all migrations; one transaction, rolled back)
 -- All codes, names and times are synthetic.
 \set QUIET on
