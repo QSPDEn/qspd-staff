@@ -15,7 +15,8 @@
     "@supabase/supabase-js": "^2.120.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-router-dom": "^7.18.7"
+    "react-router-dom": "^7.18.7",
+    "read-excel-file": "^9.3.25"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
