@@ -207,7 +207,7 @@ describe('worksheet suggestions', () => {
   const ctx = { formulas: { ...formulas }, normalHours: 8, sso: { month: '2026-11-01', prevBase: 0, prevDeducted: 0 } }
   const prof = { pay_group: 'general', pay_basis: 'monthly', holiday_pay_entitled: true, sso_mode: 'deduct' } as const
   const rate = { monthly_salary: 30000, daily_wage: null, allowance_per_day: 50, skill_per_day: 20 }
-  const inputs = { days_worked: 13, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, unpaid_leave_hours: 0, ot_hours: 4, holiday_work_hours: 0, holiday_ot_hours: 2 }
+  const inputs = { days_worked: 13, holiday_worked_days: 0, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, unpaid_leave_hours: 0, ot_hours: 4, holiday_work_hours: 0, holiday_ot_hours: 2 }
 
   it('enabled formulas can be saved as calc; others are suggestions only', () => {
     const l = suggestLines(prof, rate, inputs, ctx)
@@ -217,6 +217,13 @@ describe('worksheet suggestions', () => {
     expect(by.SKILL).toMatchObject({ amount: 26000, canCalc: true })
     expect(by.OT_WORKDAY).toMatchObject({ amount: 75000, canCalc: false })   // 4 × 125 × 1.5
     expect(by.HOLIDAY_OT).toMatchObject({ amount: 75000, canCalc: false })   // 2 × 125 × 3
+  })
+  it('days worked on a holiday count for allowance and skill pay, not for the wage', () => {
+    const l = suggestLines(prof, rate, { ...inputs, holiday_worked_days: 2 }, ctx)
+    const by = Object.fromEntries(l.map((x) => [x.item_code, x]))
+    expect(by.ALLOWANCE).toMatchObject({ quantity: 15, amount: 75000 })   // (13 + 2) × 50
+    expect(by.SKILL).toMatchObject({ quantity: 15, amount: 30000 })
+    expect(by.WAGE_MONTHLY).toMatchObject({ amount: 1500000 })
   })
   it('guards get no formula lines at all', () => {
     expect(suggestLines({ ...prof, pay_group: 'security_guard', pay_basis: 'manual' }, rate, inputs, ctx)).toEqual([])

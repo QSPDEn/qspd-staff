@@ -22,6 +22,8 @@ export type Rate = {
 }
 export type Inputs = {
   days_worked: number; paid_holiday_days: number; paid_leave_days: number; unpaid_days: number
+  /** Days worked on a company holiday / weekly rest day: count for R and S only (holiday pay is by hours). */
+  holiday_worked_days: number
   unpaid_leave_hours: number
   ot_hours: number; holiday_work_hours: number; holiday_ot_hours: number
 }
@@ -31,7 +33,7 @@ export type SuggestedLine = {
 }
 
 export const EMPTY_INPUTS: Inputs = {
-  days_worked: 0, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, unpaid_leave_hours: 0, ot_hours: 0, holiday_work_hours: 0, holiday_ot_hours: 0,
+  days_worked: 0, holiday_worked_days: 0, paid_holiday_days: 0, paid_leave_days: 0, unpaid_days: 0, unpaid_leave_hours: 0, ot_hours: 0, holiday_work_hours: 0, holiday_ot_hours: 0,
 }
 
 export type Context = {
@@ -81,8 +83,9 @@ export function suggestLines(profile: Profile, rate: Rate | null, inp: Inputs, c
     add('WAGE_DAILY', 'W3', d, rate.daily_wage, dailyWage(rate.daily_wage, d))
   }
   // Allowance and skill: days actually worked only
-  if (rate.allowance_per_day) add('ALLOWANCE', 'R_DAY', inp.days_worked, rate.allowance_per_day, perDayWorked(rate.allowance_per_day, inp.days_worked))
-  if (rate.skill_per_day) add('SKILL', 'S_DAY', inp.days_worked, rate.skill_per_day, perDayWorked(rate.skill_per_day, inp.days_worked))
+  const rsDays = inp.days_worked + (inp.holiday_worked_days ?? 0)
+  if (rate.allowance_per_day) add('ALLOWANCE', 'R_DAY', rsDays, rate.allowance_per_day, perDayWorked(rate.allowance_per_day, rsDays))
+  if (rate.skill_per_day) add('SKILL', 'S_DAY', rsDays, rate.skill_per_day, perDayWorked(rate.skill_per_day, rsDays))
 
   // OT: base = wage only (allowances not in the OT base unless confirmed)
   const base = profile.pay_basis === 'monthly' ? rate.monthly_salary : rate.daily_wage
