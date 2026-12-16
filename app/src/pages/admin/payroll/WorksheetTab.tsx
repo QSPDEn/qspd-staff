@@ -2,12 +2,13 @@
 // add manual / register lines, and see previous period / this period / month / YTD.
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  loadPeriod, loadRegisters, loadDiligence, loadIssues, rateOn, PAYROLL_STATUS,
+  loadPeriod, loadRegisters, loadDiligence, loadIssues, loadScanDays, loadScanProposals, rateOn, PAYROLL_STATUS,
   type DiligenceResult, type PeriodIssue, type InputRow, type LineRow, type Payment, type Period, type SsoContext, type Ytd,
 } from '../../../lib/payroll/api'
 import { fmtBaht, toSatang } from '../../../lib/payroll/money'
 import { diligencePayDate, diligenceSlipNote, roundDates, roundPaidBy, RESULT_LABEL } from '../../../lib/payroll/diligence'
 import { companySsoMonth } from '../../../lib/payroll/sso'
+import { applySummary, fieldOrigin, minutesText, scanChanged, OUTCOME_LABEL, PENDING, SCAN_FIELDS, type ApplyResult, type ScanDay, type ScanField, type ScanProposal } from '../../../lib/payroll/scanBridge'
 import { EMPTY_INPUTS, manualReviewMissing, suggestFund, suggestLines, suggestSso, totals, type Inputs, type SuggestedLine } from '../../../lib/payroll/worksheet'
 import { supabase } from '../../../lib/supabase'
 import { errorText } from '../../../lib/text'
@@ -33,6 +34,7 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
   const [regs, setRegs] = useState<Regs | null>(null)
   const [dil, setDil] = useState<DiligenceResult[]>([])
   const [issues, setIssues] = useState<PeriodIssue[] | null>(null)
+  const [scan, setScan] = useState<Map<string, ScanProposal>>(new Map())
   const [sel, setSel] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -46,18 +48,18 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
 
   const reload = useCallback(async () => {
     try {
-      const [d, r, g, iss] = await Promise.all([loadPeriod(period), loadRegisters(), round ? loadDiligence(round) : Promise.resolve([]), loadIssues(period.id)])
-      setData(d); setRegs(r); setDil(g.filter((x) => x.status === 'current')); setIssues(iss)
+      const [d, r, g, iss, sc] = await Promise.all([loadPeriod(period), loadRegisters(), round ? loadDiligence(round) : Promise.resolve([]), loadIssues(period.id), loadScanProposals(period.id)])
+      setData(d); setRegs(r); setDil(g.filter((x) => x.status === 'current')); setIssues(iss); setScan(sc)
     } catch (e) { setMsg({ ok: false, text: errorText(e) }) }
   }, [period, round])
   useEffect(() => { void reload() }, [reload])
 
-  const run = async (label: string, f: () => PromiseLike<{ error: unknown } | void>) => {
+  const run = async (label: string | ((data: unknown) => string), f: () => PromiseLike<{ error: unknown; data?: unknown } | void>) => {
     setBusy(true); setMsg(null)
     try {
       const r = await f()
       if (r && r.error) throw r.error
-      setMsg({ ok: true, text: label })
+      setMsg({ ok: true, text: typeof label === 'string' ? label : label(r ? r.data : null) })
       await reloadBase(); await reload()
     } catch (e) { setMsg({ ok: false, text: errorText(e) }) } finally { setBusy(false) }
   }
@@ -73,6 +75,11 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
     .sort((a, b) => (people.get(a)?.employee_code ?? '').localeCompare(people.get(b)?.employee_code ?? ''))
   const noProfile = base.people.filter((p) => p.active && !profiles.has(p.id))
   const editable = period.payroll_status === 'draft'
+  const inputBy = new Map(data.inputs.map((i) => [i.employee_id, i]))
+  const scanPeople = [...scan.values()].filter((x) => x.scan_rows > 0).length
+  const scanPending = [...scan.entries()].filter(([e, x]) => profiles.get(e)?.pay_group !== 'security_guard' && x.scan_rows > 0)
+    .reduce((a, [, x]) => a + x.pending_days, 0)
+  const holidays = [...scan.values()][0]?.company_holidays ?? 0
   const sum = (emp: string) => totals((linesBy.get(emp) ?? []).map((l) => ({ item_code: l.item_code, amount: toSatang(l.amount) })), itemMap)
   const grand = roster.reduce((t, e) => { const s = sum(e); return { inc: t.inc + s.income, ded: t.ded + s.deduction, net: t.net + s.net } }, { inc: 0, ded: 0, net: 0 })
 
@@ -102,12 +109,30 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
         <p className="muted small">ระบบเก็บรอบทำงาน วันจ่าย เดือนรายงานบริษัท เดือนนำส่งตามกฎหมาย และวันครบกำหนดแยกกัน หักเฉพาะส่วนที่ยังไม่ได้หักในเดือนรายงานเดียวกัน (ไม่ถือว่าทุกคนต้องหักครบ 875)</p>
       </section>
 
+      <section className="card">
+        <h2>ข้อมูลสแกนนิ้ว</h2>
+        {scanPeople === 0 ? <p className="muted small">ยังไม่มีข้อมูลสแกนที่นำเข้าในช่วงงวดนี้ (นำเข้าที่เมนู “สแกนนิ้ว”)</p> : (
+          <p className="small">มีข้อมูลสแกน {scanPeople} คน · วันรอตรวจ (สแกนไม่ครบ/ไม่มีสแกน/ข้อมูลขัดแย้ง) รวม {scanPending} วัน · วันหยุดบริษัทในงวด {holidays} วัน</p>
+        )}
+        <p className="muted small">“ดึงจากสแกน” เติม วันมาทำงาน, ชม. OT (ตามช่อง “นับ OT” ของเครื่อง), ชม. ทำงานวันหยุด และ OT วันหยุด เป็นค่าร่างที่แก้ได้ทุกช่อง ·
+          ช่องที่ HR แก้แล้วจะไม่ถูกทับ · ไม่มีสแกนหรือ “ขาด”=Y ไม่ใช่ขาดงานและไม่หักเงิน · สายแสดงอย่างเดียว ไม่หักเงิน · รปภ. ไม่เติมให้อัตโนมัติ ·
+          ตั้งวันหยุดบริษัทที่แท็บตั้งค่า</p>
+        {editable && (
+          <div className="row">
+            <button className="primary" disabled={busy || scanPeople === 0} onClick={() => run((d) => applySummary(d as ApplyResult),
+              () => supabase.rpc('apply_scan_to_payroll', { p_period_id: period.id }))}>ดึงจากสแกน (ทุกคน)</button>
+            <button className="secondary" disabled={busy || scanPeople === 0} onClick={() => run((d) => `บันทึกสถานะ “มาทำงาน” จากสแกน ${(d as { rows: number }).rows} วัน (ไม่แตะวันที่ HR บันทึกไว้แล้ว)`,
+              () => supabase.rpc('mark_scanned_days_worked', { p_period_id: period.id }))}>บันทึกวันที่สแกนครบเป็น “มาทำงาน”</button>
+          </div>
+        )}
+      </section>
+
       {noProfile.length > 0 && <p className="warn card small">ยังไม่ตั้งค่าผู้รับเงิน {noProfile.length} คน: {noProfile.map((p) => p.employee_code).join(', ')} (ไปที่แท็บตั้งค่า)</p>}
 
       <div className="sheet">
         <div className="wide">
           <table>
-            <thead><tr><th>รหัส</th><th>ชื่อ</th><th>กลุ่ม</th><th className="num">รายได้</th><th className="num">หัก</th><th className="num">สุทธิ</th><th>สถานะ</th></tr></thead>
+            <thead><tr><th>รหัส</th><th>ชื่อ</th><th>กลุ่ม</th><th className="num">รายได้</th><th className="num">หัก</th><th className="num">สุทธิ</th><th>สแกน</th><th>สถานะ</th></tr></thead>
             <tbody>
               {roster.map((e) => {
                 const p = people.get(e); const pr = profiles.get(e)!; const s = sum(e); const pay = payBy.get(e)
@@ -117,16 +142,17 @@ export function WorksheetTab({ base, period, reloadBase }: { base: Base; period:
                     <td>{pr.pay_group === 'security_guard' ? <span className="warn small">รปภ. รอตรวจสูตรเฉพาะ</span> : pr.pay_basis === 'monthly' ? 'รายเดือน' : pr.pay_basis === 'daily' ? 'รายวัน' : 'กรอกเอง'}</td>
                     <td className="num">{fmtBaht(s.income)}</td><td className="num">{fmtBaht(s.deduction)}</td>
                     <td className={'num' + (s.net < 0 ? ' error' : '')}><b>{fmtBaht(s.net)}</b></td>
+                    <td className="small"><ScanCell now={scan.get(e)} saved={inputBy.get(e)} guard={pr.pay_group === 'security_guard'} /></td>
                     <td className="small">{pay ? `จ่ายแล้ว ${dateText(pay.paid_on)}` : linesBy.has(e) ? 'มีรายการ' : '—'}</td>
                   </tr>
                 )
               })}
-              <tr className="total"><td colSpan={3}>รวม {roster.length} คน</td><td className="num">{fmtBaht(grand.inc)}</td><td className="num">{fmtBaht(grand.ded)}</td><td className="num">{fmtBaht(grand.net)}</td><td /></tr>
+              <tr className="total"><td colSpan={3}>รวม {roster.length} คน</td><td className="num">{fmtBaht(grand.inc)}</td><td className="num">{fmtBaht(grand.ded)}</td><td className="num">{fmtBaht(grand.net)}</td><td /><td /></tr>
             </tbody>
           </table>
         </div>
         {sel && profiles.get(sel) && (
-          <EmployeePanel key={sel + period.id + data.lines.length} empId={sel} base={base} period={period} data={data} regs={regs}
+          <EmployeePanel key={sel + period.id + data.lines.length + (inputBy.get(sel)?.updated_at ?? '')} empId={sel} scanNow={scan.get(sel) ?? null} base={base} period={period} data={data} regs={regs}
             dil={dil.find((d) => d.employee_id === sel) ?? null} formulas={formulas} itemMap={itemMap} editable={editable}
             onSaved={async (t) => { setMsg({ ok: true, text: t }); await reload() }} onError={(t) => setMsg({ ok: false, text: t })} />
         )}
@@ -214,8 +240,8 @@ function PaymentSection({ period, roster, people, sum, payments, busy, run }: {
   )
 }
 
-function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap, editable, onSaved, onError }: {
-  empId: string; base: Base; period: Period; data: PeriodData; regs: Regs; dil: DiligenceResult | null
+function EmployeePanel({ empId, scanNow, base, period, data, regs, dil, formulas, itemMap, editable, onSaved, onError }: {
+  empId: string; scanNow: ScanProposal | null; base: Base; period: Period; data: PeriodData; regs: Regs; dil: DiligenceResult | null
   formulas: Record<string, 'enabled' | 'needs_confirmation' | 'pending'>; itemMap: Map<string, Base['items'][number]>
   editable: boolean; onSaved: (t: string) => Promise<void>; onError: (t: string) => void
 }) {
@@ -293,9 +319,12 @@ function EmployeePanel({ empId, base, period, data, regs, dil, formulas, itemMap
       {rate && !isGuard && <p className="muted small">อัตรา (มีผล {dateText(rate.effective_from)}): P {rate.monthly_salary ?? '—'} · Q {rate.daily_wage ?? '—'} · R {rate.allowance_per_day ?? '—'}/วัน · S {rate.skill_per_day ?? '—'}/วัน · T {rate.dirty_amount ?? '—'} · U {rate.position_amount ?? '—'} · V {rate.safety_amount ?? '—'} <span className="warn">(T/U/V รอตรวจเงื่อนไข)</span></p>}
 
       <h3>หน่วย (จากเวลาทำงานที่ HR ตรวจแล้ว)</h3>
+      <ScanPanelHead period={period} empId={empId} saved={saved} scanNow={scanNow} isGuard={isGuard} editable={editable} base={base}
+        onApplied={onSaved} onError={onError} />
       <div className="grid2">
         {INPUT_LABEL.map(([k, label]) => (
-          <label key={k} className="small">{label}<input inputMode="decimal" disabled={!editable} value={String(inp[k])}
+          <label key={k} className="small">{label}{(SCAN_FIELDS as readonly string[]).includes(k) && <OriginBadge value={inp[k]} stored={saved?.scan_proposal ?? null} field={k as ScanField} />}
+            <input inputMode="decimal" disabled={!editable} value={String(inp[k])}
             onChange={(e) => setInp({ ...inp, [k]: Number(e.target.value) || 0 })} /></label>
         ))}
       </div>
@@ -414,6 +443,91 @@ function sumBase(lines: { item_code: string; amount: number }[], items: Map<stri
 }
 
 function reviewerName(base: Base, id: string | null): string {
+  if (!id) return '—'
+  const p = base.people.find((x) => x.id === id)
+  return p ? `${p.employee_code} ${p.full_name}` : 'ผู้ใช้ระบบ'
+}
+
+function ScanCell({ now, saved, guard }: { now: ScanProposal | undefined; saved: InputRow | undefined; guard: boolean }) {
+  if (!now || now.scan_rows === 0) return <span className="muted">—</span>
+  const changed = scanChanged(saved?.scan_proposal, now)
+  return (
+    <>
+      {now.days_worked} วัน{now.ot_hours ? ` · OT ${now.ot_hours}` : ''}{now.holiday_work_hours ? ` · วันหยุด ${now.holiday_work_hours} ชม.` : ''}
+      {now.pending_days > 0 && <span className="warn"> · รอตรวจ {now.pending_days}</span>}
+      {guard ? <span className="muted"> · รปภ. ดูอย่างเดียว</span> : saved?.scan_proposal ? (changed ? <span className="error"> · สแกนเปลี่ยน</span> : <span className="ok"> · ดึงแล้ว</span>) : <span className="muted"> · ยังไม่ดึง</span>}
+    </>
+  )
+}
+
+function OriginBadge({ value, stored, field }: { value: number; stored: ScanProposal | null; field: ScanField }) {
+  const o = fieldOrigin(value, stored, field)
+  if (o.kind === 'none') return null
+  return o.kind === 'scan'
+    ? <span className="ok small"> · จากสแกน</span>
+    : <span className="warn small"> · แก้โดย HR (สแกน {o.scan})</span>
+}
+
+function ScanPanelHead({ period, empId, saved, scanNow, isGuard, editable, base, onApplied, onError }: {
+  period: Period; empId: string; saved: InputRow | undefined; scanNow: ScanProposal | null; isGuard: boolean; editable: boolean; base: Base
+  onApplied: (t: string) => Promise<void>; onError: (t: string) => void
+}) {
+  const [days, setDays] = useState<ScanDay[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  if (!scanNow || scanNow.scan_rows === 0) return <p className="muted small">ไม่มีข้อมูลสแกนของคนนี้ในงวดนี้ กรอกหน่วยเอง</p>
+  const changed = scanChanged(saved?.scan_proposal, scanNow)
+  const apply = async () => {
+    setBusy(true)
+    const r = await supabase.rpc('apply_scan_to_payroll', { p_period_id: period.id, p_employee_ids: [empId] })
+    setBusy(false)
+    if (r.error) return onError(errorText(r.error))
+    await onApplied(applySummary(r.data as ApplyResult))
+  }
+  const loadDays = async () => {
+    if (days) return
+    try { setDays(await loadScanDays(period.id, empId)) } catch (e) { onError(errorText(e)) }
+  }
+  return (
+    <div className="small">
+      <p>สแกนเสนอ: <b>{scanNow.days_worked}</b> วัน · OT <b>{scanNow.ot_hours}</b> ชม. · ทำงานวันหยุด <b>{scanNow.holiday_work_hours}</b> ชม. ({scanNow.holiday_worked_days} วัน) · OT วันหยุด <b>{scanNow.holiday_ot_hours}</b> ชม.
+        {' '}· สาย {scanNow.late_days} วัน รวม {minutesText(scanNow.late_minutes)} <span className="muted">(แสดงอย่างเดียว ไม่หักเงิน)</span></p>
+      {scanNow.pending_days > 0 && <p className="warn">รอตรวจ {scanNow.pending_days} วัน: ไม่มีสแกน {scanNow.no_scan_days} · สแกนไม่ครบ {scanNow.in_only_days}
+        {scanNow.summary_only_days ? ` · มีแค่สรุปรายวัน ${scanNow.summary_only_days}` : ''}{scanNow.conflict_days ? ` · ข้อมูลขัดแย้งรอเลือก ${scanNow.conflict_days}` : ''} (ไม่นับเป็นวันทำงานและไม่ถือว่าขาดงาน)</p>}
+      {isGuard && <p className="warn">รปภ.: แสดงข้อมูลสแกนให้ดูเท่านั้น ไม่เติมหน่วยอัตโนมัติ</p>}
+      {saved?.scan_applied_at
+        ? <p className="muted">ดึงจากสแกนล่าสุด {new Date(saved.scan_applied_at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })} โดย {who(base, saved.scan_applied_by)}
+            {saved.updated_at !== saved.scan_applied_at && <> · แก้ล่าสุด {new Date(saved.updated_at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })} โดย {who(base, saved.updated_by)}</>}
+            {changed && <span className="error"> · ข้อมูลสแกนเปลี่ยนหลังดึง</span>}</p>
+        : <p className="muted">ยังไม่ได้ดึงค่าจากสแกนเข้าหน่วยของคนนี้</p>}
+      {editable && !isGuard && <button className="secondary" disabled={busy} onClick={apply}>ดึงจากสแกนเฉพาะคนนี้</button>}
+      <details onToggle={(e) => (e.target as HTMLDetailsElement).open && void loadDays()}>
+        <summary>ดูรายวันจากสแกน</summary>
+        {!days ? <p className="muted">กำลังโหลด…</p> : (
+          <table className="small">
+            <thead><tr><th>วันที่</th><th>เข้า</th><th>ออก</th><th>สาย</th><th>นับ OT</th><th>ผล</th><th>สถานะที่บันทึก</th></tr></thead>
+            <tbody>
+              {days.filter((d) => d.outcome !== 'not_employed').map((d) => (
+                <tr key={d.work_date} className={PENDING.has(d.outcome) || d.conflict ? 'warn' : ''}>
+                  <td style={{ whiteSpace: 'nowrap' }}>{shortDay(d.work_date)}</td><td>{d.in_time ?? '—'}</td><td>{d.out_time ?? '—'}</td>
+                  <td>{d.late_minutes ? `${d.late_minutes} น.` : ''}</td><td>{d.ot_count ?? ''}</td>
+                  <td>{OUTCOME_LABEL[d.outcome]}{d.outcome === 'holiday_worked' ? ` ${d.holiday_hours} ชม.` : ''}{d.conflict ? ' · มีข้อมูลขัดแย้งรอเลือก' : ''}{d.absent_flag ? ' · เครื่องขึ้น ขาด=Y' : ''}</td>
+                  <td>{d.day_status ? DAY_STATUS[d.day_status] ?? d.day_status : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </details>
+    </div>
+  )
+}
+const DOW_TH = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส']
+function shortDay(iso: string): string {
+  const d = new Date(iso + 'T00:00:00Z')
+  return `${DOW_TH[d.getUTCDay()]} ${d.getUTCDate()}/${d.getUTCMonth() + 1}`
+}
+const DAY_STATUS: Record<string, string> = { worked: 'มาทำงาน', absent: 'ขาดงาน (HR ยืนยัน)', leave: 'ลา', holiday: 'วันหยุด', rest_day: 'วันหยุดประจำสัปดาห์', forgot_scan: 'ลืมสแกน', pending_fix: 'รอแก้เวลา' }
+function who(base: Base, id: string | null): string {
   if (!id) return '—'
   const p = base.people.find((x) => x.id === id)
   return p ? `${p.employee_code} ${p.full_name}` : 'ผู้ใช้ระบบ'

@@ -1,7 +1,7 @@
 // Per-person payroll settings, rates from the ฐานเงินเดือน sheet (P–W), formula status, item flags,
 // statutory tables (SSO, welfare fund) with sources, diligence rates and opening streaks.
 import { useCallback, useEffect, useState } from 'react'
-import { FLAG, FORMULA_STATUS, type ProfileRow } from '../../../lib/payroll/api'
+import { FLAG, FORMULA_STATUS, loadHolidays, type Holiday, type ProfileRow } from '../../../lib/payroll/api'
 import { supabase } from '../../../lib/supabase'
 import { errorText } from '../../../lib/text'
 import { dateText } from '../../../lib/time'
@@ -19,6 +19,8 @@ export function SetupTab({ base, isAdmin, reloadBase }: { base: Base; isAdmin: b
   const [sso, setSso] = useState<Sso[]>([])
   const [openings, setOpenings] = useState<Opening[]>([])
   const [rules, setRules] = useState<DRule[]>([])
+  const [holidays, setHolidays] = useState<Holiday[]>([])
+  const [hol, setHol] = useState({ date: '', name: '', note: '' })
   const [rate, setRate] = useState({ employee_id: '', effective_from: '', monthly_salary: '', daily_wage: '', allowance_per_day: '', skill_per_day: '', dirty_amount: '', position_amount: '', safety_amount: '', extras_total_w: '', source: 'ชีตฐานเงินเดือน 2569' })
   const [open, setOpen] = useState({ employee_id: '', streak: '0', as_of_round: '', note: '' })
   const [rule, setRule] = useState({ effective_from: '', tier1: '500', tier2: '750', tier3: '1000', note: '' })
@@ -33,6 +35,7 @@ export function SetupTab({ base, isAdmin, reloadBase }: { base: Base; isAdmin: b
       supabase.from('diligence_openings').select('*'),
       supabase.from('diligence_rules').select('*').order('effective_from', { ascending: false }),
     ])
+    setHolidays(await loadHolidays().catch(() => []))
     setFund((f.data ?? []) as Fund[]); setSso((s.data ?? []) as Sso[]); setOpenings((o.data ?? []) as Opening[]); setRules((r.data ?? []) as DRule[])
   }, [])
   useEffect(() => { void load() }, [load])
@@ -87,6 +90,26 @@ export function SetupTab({ base, isAdmin, reloadBase }: { base: Base; isAdmin: b
         </table>
       </section>
 
+      <section className="card wide">
+        <h2>วันหยุดบริษัท</h2>
+        <p className="muted small">HR กรอกเอง ไม่มีวันหยุดตั้งไว้ให้ · ใช้แยก “ทำงานวันหยุด” ออกจากวันทำงานปกติเมื่อดึงข้อมูลสแกน · แก้ไม่ได้ถ้าวันนั้นอยู่ในงวดที่ตรวจ/ปิด/จ่ายแล้ว</p>
+        <div className="row">
+          <input type="date" value={hol.date} onChange={(e) => setHol({ ...hol, date: e.target.value })} />
+          <input placeholder="ชื่อวันหยุด" value={hol.name} onChange={(e) => setHol({ ...hol, name: e.target.value })} />
+          <input placeholder="หมายเหตุ (ถ้ามี)" value={hol.note} onChange={(e) => setHol({ ...hol, note: e.target.value })} />
+          <button className="primary" disabled={!hol.date || !hol.name.trim()} onClick={() => done(supabase.rpc('set_company_holiday', { p_date: hol.date, p_name: hol.name, p_note: hol.note || null }), 'บันทึกวันหยุดแล้ว')}>บันทึกวันหยุด</button>
+        </div>
+        <table className="small">
+          <thead><tr><th>วันที่</th><th>ชื่อ</th><th>หมายเหตุ</th><th /></tr></thead>
+          <tbody>
+            {holidays.length === 0 && <tr><td colSpan={4} className="muted">ยังไม่มีวันหยุด</td></tr>}
+            {holidays.map((h) => (
+              <tr key={h.id}><td>{dateText(h.holiday_date)}</td><td>{h.name}</td><td>{h.note ?? ''}</td>
+                <td><button className="link" onClick={() => done(supabase.rpc('set_company_holiday', { p_date: h.holiday_date, p_name: null, p_remove: true }), 'ลบวันหยุดแล้ว')}>ลบ</button></td></tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
       <section className="card wide">
         <h2>อัตรารายคน (ชีตฐานเงินเดือน P–W)</h2>
         <p className="muted small">P เงินเดือน · Q รายวัน · R เบี้ยเลี้ยง/วัน · S ค่าทักษะ/วัน · T สกปรก · U ตำแหน่ง · V เซฟตี้ (T/U/V รอตรวจเงื่อนไข) · W ใช้ตรวจเท่านั้น ต้องเท่ากับ R+S+T+U+V · เปลี่ยนอัตรา = เพิ่มแถวใหม่พร้อมวันมีผล</p>
