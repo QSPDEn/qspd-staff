@@ -53,13 +53,13 @@ $$;
 insert into auth.users (id) values ('00000000-0000-0000-0000-0000000000b1'), ('00000000-0000-0000-0000-0000000000b2'),
   ('00000000-0000-0000-0000-0000000000b3');
 insert into staff.employees (employee_code, full_name, role, user_id, can_payroll, hired_on) values
-  ('98000001', 'HR Test', 'hr', '00000000-0000-0000-0000-0000000000b1', false, '2020-01-01'),
-  ('98000002', 'Payroll Test', 'employee', '00000000-0000-0000-0000-0000000000b2', true, '2020-01-01'),
-  ('98000003', 'Worker Test', 'employee', '00000000-0000-0000-0000-0000000000b3', false, '2020-01-01'),
-  ('98000010', 'Daily A', 'employee', null, false, '2020-01-01'),
-  ('98000011', 'Monthly B', 'employee', null, false, '2020-01-01'),
-  ('98000012', 'Guard C', 'employee', null, false, '2020-01-01'),
-  ('98000013', 'Joined 1 Dec', 'employee', null, false, '2026-12-01');
+  ('98000001', 'HR Test', 'hr', '00000000-0000-0000-0000-0000000000b1', false, '2010-01-01'),
+  ('98000002', 'Payroll Test', 'employee', '00000000-0000-0000-0000-0000000000b2', true, '2010-01-01'),
+  ('98000003', 'Worker Test', 'employee', '00000000-0000-0000-0000-0000000000b3', false, '2010-01-01'),
+  ('98000010', 'Daily A', 'employee', null, false, '2010-01-01'),
+  ('98000011', 'Monthly B', 'employee', null, false, '2010-01-01'),
+  ('98000012', 'Guard C', 'employee', null, false, '2010-01-01'),
+  ('98000013', 'Joined 1 Dec', 'employee', null, false, '2015-12-01');
 -- The payroll role cannot read the employee register; tests look codes up here.
 create temp table emp as select id, employee_code from staff.employees;
 grant select on emp to authenticated;
@@ -71,33 +71,33 @@ select id, case when employee_code = '98000012' then 'security_guard' else 'gene
   case when employee_code = '98000010' then 'daily' when employee_code = '98000012' then 'manual' else 'monthly' end, 'none', 'none'
 from staff.employees where employee_code in ('98000010', '98000011', '98000012', '98000013');
 insert into staff.pay_periods (name, period_type, start_date, end_date, pay_date)
-values ('T 26 Nov-10 Dec', 'custom', '2026-11-26', '2026-12-10', '2026-12-16');
+values ('T 26 Nov-10 Dec', 'custom', '2015-11-26', '2015-12-10', '2015-12-16');
 set role authenticated;
 
 -- Holidays: HR may add; an employee may not; table is read-only directly.
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b3');
-select pg_temp.expect_error($$select staff.set_company_holiday('2026-12-05', 'X')$$, 'only HR or payroll');
-select pg_temp.expect_error($$insert into staff.company_holidays (holiday_date, name) values ('2026-12-05', 'X')$$, 'permission denied');
+select pg_temp.expect_error($$select staff.set_company_holiday('2015-12-05', 'X')$$, 'only HR or payroll');
+select pg_temp.expect_error($$insert into staff.company_holidays (holiday_date, name) values ('2015-12-05', 'X')$$, 'permission denied');
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b1');
-select staff.set_company_holiday('2026-12-05', 'วันหยุดทดสอบ');
-select staff.set_company_holiday('2026-12-10', 'ลบทีหลัง');
-select staff.set_company_holiday('2026-12-10', null, true);
+select staff.set_company_holiday('2015-12-05', 'วันหยุดทดสอบ');
+select staff.set_company_holiday('2015-12-10', 'ลบทีหลัง');
+select staff.set_company_holiday('2015-12-10', null, true);
 select pg_temp.eq((select count(*) from staff.company_holidays)::int, 1, 'holiday add + remove');
 
 -- HR imports one synthetic report (26 Nov Thu .. 5 Dec Sat).
 select pg_temp.eq((pg_temp.imp('f1', jsonb_build_array(
-  pg_temp.rep(3, '98000010', '2026-11-26', '08:10', '18:30', null, 1),       -- worked + OT 1
-  pg_temp.rep(4, '98000010', '2026-11-27', '08:40', '17:35', 10, null),       -- worked, late 10
-  pg_temp.rep(5, '98000010', '2026-11-28', '08:00', null),                    -- in only
-  pg_temp.rep(6, '98000010', '2026-11-29', '09:00', '12:30'),                 -- Sunday worked: 3 h (break 12:00-12:30 not counted)
-  pg_temp.rep(7, '98000010', '2026-11-30', null, null, null, null, true),     -- ขาด=Y: no scan, NOT absent
-  pg_temp.rep(8, '98000010', '2026-12-05', '08:00', '19:00', null, 1.5),      -- holiday worked: 8 h + 1.5 OT
-  pg_temp.rep(9, '98000011', '2026-11-26', '08:20', '17:30'),
-  pg_temp.rep(10, '98000011', '2026-11-27', '08:20', '18:00', null, 0.5),
-  pg_temp.rep(11, '98000012', '2026-11-26', '07:00', '19:00', null, 1.5),     -- guard
-  pg_temp.rep(12, '98000013', '2026-11-27', '08:00', '17:30'),                -- before hire date
-  pg_temp.rep(13, '98000013', '2026-12-01', '08:00', '17:30')
-), '2026-11-26', '2026-12-05')) ->> 'ok', 'true', 'import ok');
+  pg_temp.rep(3, '98000010', '2015-11-26', '08:10', '18:30', null, 1),       -- worked + OT 1
+  pg_temp.rep(4, '98000010', '2015-11-27', '08:40', '17:35', 10, null),       -- worked, late 10
+  pg_temp.rep(5, '98000010', '2015-11-28', '08:00', null),                    -- in only
+  pg_temp.rep(6, '98000010', '2015-11-29', '09:00', '12:30'),                 -- Sunday worked: 3 h (break 12:00-12:30 not counted)
+  pg_temp.rep(7, '98000010', '2015-11-30', null, null, null, null, true),     -- ขาด=Y: no scan, NOT absent
+  pg_temp.rep(8, '98000010', '2015-12-05', '08:00', '19:00', null, 1.5),      -- holiday worked: 8 h + 1.5 OT
+  pg_temp.rep(9, '98000011', '2015-11-26', '08:20', '17:30'),
+  pg_temp.rep(10, '98000011', '2015-11-27', '08:20', '18:00', null, 0.5),
+  pg_temp.rep(11, '98000012', '2015-11-26', '07:00', '19:00', null, 1.5),     -- guard
+  pg_temp.rep(12, '98000013', '2015-11-27', '08:00', '17:30'),                -- before hire date
+  pg_temp.rep(13, '98000013', '2015-12-01', '08:00', '17:30')
+), '2015-11-26', '2015-12-05')) ->> 'ok', 'true', 'import ok');
 
 -- Proposals: only payroll may read.
 select pg_temp.expect_error($$select * from staff.scan_payroll_proposals((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'))$$, 'only payroll');
@@ -119,8 +119,8 @@ select pg_temp.eq((select (staff.apply_scan_to_payroll((select id from staff.pay
 select pg_temp.eq((pg_temp.inp('98000012')).id, null::uuid, 'guard has no automatic units');
 select pg_temp.eq((pg_temp.inp('98000010')).days_worked, 2::numeric, 'daily filled days');
 select pg_temp.eq((pg_temp.inp('98000010')).unpaid_days, 0::numeric, 'no-scan is not unpaid');
-select pg_temp.eq((select count(*) from staff.day_statuses)::int, 0, 'apply never writes day statuses');
-select pg_temp.eq((select count(*) from staff.payroll_lines)::int, 0, 'apply never writes money lines');
+select pg_temp.eq((select count(*) from staff.day_statuses where employee_id in (select id from emp where employee_code like '980000%'))::int, 0, 'apply never writes day statuses');
+select pg_temp.eq((select count(*) from staff.payroll_lines where employee_id in (select id from emp where employee_code like '980000%'))::int, 0, 'apply never writes money lines');
 
 -- HR edits one figure, then a corrected file changes the scan; the edit is kept and reported.
 select staff.save_payroll_employee((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'),
@@ -128,9 +128,9 @@ select staff.save_payroll_employee((select id from staff.pay_periods where name 
   jsonb_build_object('days_worked', 4, 'ot_hours', 1, 'holiday_work_hours', 11, 'holiday_ot_hours', 1.5, 'note', 'นับ 28 พ.ย. ตามใบลงเวลา'), '[]');
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b1');
 select pg_temp.eq((pg_temp.imp('f2', jsonb_build_array(
-  pg_temp.rep(3, '98000011', '2026-12-01', '08:20', '17:30'),
-  pg_temp.rep(4, '98000010', '2026-12-01', '08:00', '20:00', null, 2.5)
-), '2026-12-01', '2026-12-01')) ->> 'ok', 'true', 'second import ok');
+  pg_temp.rep(3, '98000011', '2015-12-01', '08:20', '17:30'),
+  pg_temp.rep(4, '98000010', '2015-12-01', '08:00', '20:00', null, 2.5)
+), '2015-12-01', '2015-12-01')) ->> 'ok', 'true', 'second import ok');
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b2');
 select pg_temp.eq(pg_temp.issue('98000011', 'scan_changed'), true, 'issue: scan changed after fill');
 create temp table r2 as select staff.apply_scan_to_payroll((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec')) as r;
@@ -139,9 +139,9 @@ select pg_temp.eq((pg_temp.inp('98000010')).ot_hours, 3.5, 'untouched OT follows
 select pg_temp.eq((pg_temp.inp('98000011')).days_worked, 3::numeric, 'monthly follows new scan');
 select pg_temp.eq((select r -> 'kept_manual' -> 0 ->> 'field' from r2), 'days_worked', 'kept edit reported');
 select pg_temp.eq(pg_temp.issue('98000011', 'scan_changed'), false, 'issue cleared after refill');
-select pg_temp.eq((select count(*) from staff.payroll_period_events where action = 'scan_applied')::int, 2, 'fills logged');
+select pg_temp.eq((select count(*) from staff.payroll_period_events where action = 'scan_applied' and period_id = (select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'))::int, 2, 'fills logged');
 reset role;
-select pg_temp.eq((select count(*) >= 5 from staff.audit_log where table_name = 'payroll_inputs'), true, 'unit changes audited');
+select pg_temp.eq((select count(*) >= 5 from staff.audit_log where table_name = 'payroll_inputs' and new_data ->> 'period_id' = (select id::text from staff.pay_periods where name = 'T 26 Nov-10 Dec')), true, 'unit changes audited');
 set role authenticated;
 
 -- Units changed after lines were saved -> open item until the person is saved again.
@@ -155,8 +155,8 @@ reset role;
 update staff.payroll_lines set updated_at = updated_at - interval '1 minute';
 set role authenticated;
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b1');
-select pg_temp.eq((pg_temp.imp('f3', jsonb_build_array(pg_temp.rep(3, '98000011', '2026-12-02', '08:20', '17:30')),
-  '2026-12-02', '2026-12-02')) ->> 'ok', 'true', 'third import ok');
+select pg_temp.eq((pg_temp.imp('f3', jsonb_build_array(pg_temp.rep(3, '98000011', '2015-12-02', '08:20', '17:30')),
+  '2015-12-02', '2015-12-02')) ->> 'ok', 'true', 'third import ok');
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b2');
 select staff.apply_scan_to_payroll((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'),
   array[(select id from emp where employee_code = '98000011')]);
@@ -165,14 +165,14 @@ select pg_temp.eq(pg_temp.issue('98000011', 'units_after_lines'), true, 'issue: 
 -- Mark days worked: only 'worked' on days with both scans, never over HR's own status.
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b1');
 insert into staff.day_statuses (employee_id, work_date, status, leave_type)
-select id, '2026-11-26', 'leave', 'ลาป่วย' from emp where employee_code = '98000010';
+select id, '2015-11-26', 'leave', 'ลาป่วย' from emp where employee_code = '98000010';
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b2');
 select staff.mark_scanned_days_worked((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'));
 select pg_temp.eq((select status from staff.day_statuses s join emp e on e.id = s.employee_id
-  where e.employee_code = '98000010' and work_date = '2026-11-26'), 'leave', 'HR status not replaced');
-select pg_temp.eq((select count(*) from staff.day_statuses where status <> 'worked' and status <> 'leave')::int, 0, 'never writes absent');
+  where e.employee_code = '98000010' and work_date = '2015-11-26'), 'leave', 'HR status not replaced');
+select pg_temp.eq((select count(*) from staff.day_statuses where status <> 'worked' and status <> 'leave' and employee_id in (select id from emp where employee_code like '980000%'))::int, 0, 'never writes absent');
 select pg_temp.eq((select count(*) from staff.day_statuses s join emp e on e.id = s.employee_id
-  where e.employee_code = '98000010' and work_date = '2026-11-28')::int, 0, 'in-only day not marked');
+  where e.employee_code = '98000010' and work_date = '2015-11-28')::int, 0, 'in-only day not marked');
 select pg_temp.eq((select count(*) from staff.day_statuses s join emp e on e.id = s.employee_id
   where e.employee_code = '98000012')::int, 0, 'guard days not marked');
 
@@ -183,7 +183,7 @@ set role authenticated;
 select pg_temp.expect_error($$select staff.apply_scan_to_payroll((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'))$$, 'ไม่ใช่ร่าง');
 select pg_temp.expect_error($$select staff.mark_scanned_days_worked((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'))$$, 'ไม่ใช่ร่าง');
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b1');
-select pg_temp.expect_error($$select staff.set_company_holiday('2026-12-01', 'Y')$$, 'แก้วันหยุดไม่ได้');
+select pg_temp.expect_error($$select staff.set_company_holiday('2015-12-01', 'Y')$$, 'แก้วันหยุดไม่ได้');
 
 reset role;
 rollback;
