@@ -73,7 +73,9 @@ alter table staff.payroll_inputs
   add column scan_proposal   jsonb,          -- {days_worked, ot_hours, holiday_work_hours, holiday_ot_hours, ...} last applied
   add column scan_applied_at timestamptz,
   add column scan_applied_by uuid references staff.employees (id),
-  add check ((scan_proposal is null) = (scan_applied_at is null));
+  add check ((scan_proposal is null) = (scan_applied_at is null)),
+  -- Days worked on a company holiday / weekly rest day: earn per-day allowance and skill pay (section 9).
+  add column holiday_worked_days numeric(5, 2) not null default 0 check (holiday_worked_days >= 0);
 
 -- ---------------------------------------------------------------------------
 -- 3. Per person, per day: what the active scanner rows say (internal; callers check rights)
@@ -221,7 +223,7 @@ declare
   v_t       record;
   v_i       staff.payroll_inputs;
   v_prof    staff.payroll_profiles;
-  v_fields  text[] := array['days_worked', 'ot_hours', 'holiday_work_hours', 'holiday_ot_hours'];
+  v_fields  text[] := array['days_worked', 'holiday_worked_days', 'ot_hours', 'holiday_work_hours', 'holiday_ot_hours'];
   v_f       text;
   v_cur     numeric;
   v_old     numeric;
@@ -253,9 +255,10 @@ begin
     if not found and (v_t.proposal ->> 'scan_rows')::int = 0 then continue; end if;
 
     if not found then
-      insert into staff.payroll_inputs (period_id, employee_id, days_worked, ot_hours, holiday_work_hours, holiday_ot_hours,
+      insert into staff.payroll_inputs (period_id, employee_id, days_worked, holiday_worked_days, ot_hours, holiday_work_hours, holiday_ot_hours,
         attendance_checked, scan_proposal, scan_applied_at, scan_applied_by)
-      values (p_period_id, v_t.employee_id, (v_t.proposal ->> 'days_worked')::numeric, (v_t.proposal ->> 'ot_hours')::numeric,
+      values (p_period_id, v_t.employee_id, (v_t.proposal ->> 'days_worked')::numeric,
+        (v_t.proposal ->> 'holiday_worked_days')::numeric, (v_t.proposal ->> 'ot_hours')::numeric,
         (v_t.proposal ->> 'holiday_work_hours')::numeric, (v_t.proposal ->> 'holiday_ot_hours')::numeric,
         false, v_t.proposal, now(), staff.current_employee_id());
       v_created := v_created + 1;
@@ -281,6 +284,7 @@ begin
     end if;
     update staff.payroll_inputs set
       days_worked        = coalesce((v_set ->> 'days_worked')::numeric, days_worked),
+      holiday_worked_days = coalesce((v_set ->> 'holiday_worked_days')::numeric, holiday_worked_days),
       ot_hours           = coalesce((v_set ->> 'ot_hours')::numeric, ot_hours),
       holiday_work_hours = coalesce((v_set ->> 'holiday_work_hours')::numeric, holiday_work_hours),
       holiday_ot_hours   = coalesce((v_set ->> 'holiday_ot_hours')::numeric, holiday_ot_hours),
@@ -397,7 +401,7 @@ begin
       join staff.scan_proposal_totals(p_period_id) t on t.employee_id = i.employee_id
       where i.period_id = p_period_id and i.scan_proposal is not null
         and (select bool_or((i.scan_proposal ->> f)::numeric is distinct from (t.proposal ->> f)::numeric)
-             from unnest(array['days_worked', 'ot_hours', 'holiday_work_hours', 'holiday_ot_hours',
+             from unnest(array['days_worked', 'holiday_worked_days', 'ot_hours', 'holiday_work_hours', 'holiday_ot_hours',
                                'pending_days', 'conflict_days']) f)
       order by e.employee_code;
   end if;
@@ -410,6 +414,221 @@ begin
       and i.updated_at > (select max(l.updated_at) from staff.payroll_lines l
                           where l.period_id = p_period_id and l.employee_id = i.employee_id)
     order by e.employee_code;
+end
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 9. Days worked on a company holiday or weekly rest day (user, 16 Dec 2026): they earn the per-day
+--    allowance (R) and skill pay (S) like any day worked. Kept as their own unit so the daily wage is not paid
+--    twice (holiday work is paid through the holiday-hours formulas).
+-- ---------------------------------------------------------------------------
+-- (column holiday_worked_days is added in section 2)
+
+update staff.formula_rules set note = coalesce(note, '') || ' · รวมวันทำงานในวันหยุด/วันหยุดประจำสัปดาห์ (ผู้ใช้ยืนยัน 16 ธ.ค. 2569)'
+ where code in ('R_DAY', 'S_DAY');
+
+-- Same as 20261212000100 except R_DAY / S_DAY count days_worked + holiday_worked_days.
+create or replace function staff.expected_calc_amount(p_formula text, p_period staff.pay_periods, p_employee uuid, p_basis text)
+returns numeric
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  r staff.pay_rates;
+  i staff.payroll_inputs;
+  e staff.employees;
+  h numeric;
+begin
+  select * into r from staff.pay_rates where employee_id = p_employee and effective_from <= p_period.end_date
+  order by effective_from desc limit 1;
+  if not found then raise exception 'ยังไม่มีอัตราจากชีตฐานเงินเดือนที่มีผลในงวดนี้ ตรวจยอดสูตรไม่ได้'; end if;
+  select * into i from staff.payroll_inputs where period_id = p_period.id and employee_id = p_employee;
+  select * into e from staff.employees where id = p_employee;
+  select normal_hours_per_day into h from staff.settings limit 1;
+  if p_formula in ('W1', 'W2') then
+    if p_basis <> 'monthly' or r.monthly_salary is null then
+      raise exception 'สูตร % ใช้ได้เฉพาะพนักงานรายเดือนที่มีเงินเดือนในชีต', p_formula;
+    end if;
+    if (e.hired_on > p_period.start_date and e.hired_on <= p_period.end_date)
+       or (e.left_on >= p_period.start_date and e.left_on < p_period.end_date)
+       or exists (select 1 from staff.pay_rates x where x.employee_id = p_employee
+                  and x.effective_from > p_period.start_date and x.effective_from <= p_period.end_date) then
+      raise exception 'เข้า/ออก/เปลี่ยนเงินเดือนกลางงวด ใช้ W4 (กรอกยอดที่ตรวจแล้ว) ไม่ใช้ %', p_formula using errcode = '42501';
+    end if;
+    if p_formula = 'W1' then
+      if coalesce(i.unpaid_leave_hours, 0) > 0 then raise exception 'มีชั่วโมงลาไม่รับค่าจ้าง ใช้ W2 ไม่ใช่ W1'; end if;
+      return round(r.monthly_salary / 2, 2);
+    end if;
+    return greatest(0, round(r.monthly_salary / 2, 2) - round(r.monthly_salary / 30 / h * coalesce(i.unpaid_leave_hours, 0), 2));
+  elsif p_formula = 'R_DAY' then
+    return round(coalesce(r.allowance_per_day, 0) * (coalesce(i.days_worked, 0) + coalesce(i.holiday_worked_days, 0)), 2);
+  elsif p_formula = 'S_DAY' then
+    return round(coalesce(r.skill_per_day, 0) * (coalesce(i.days_worked, 0) + coalesce(i.holiday_worked_days, 0)), 2);
+  end if;
+  return null;
+end
+$$;
+
+-- Same as 20261212000100 except it also saves holiday_worked_days.
+create or replace function staff.save_payroll_employee(p_period_id uuid, p_employee_id uuid, p_inputs jsonb, p_lines jsonb)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_period  staff.pay_periods;
+  v_prof    staff.payroll_profiles;
+  v_line    jsonb;
+  v_item    staff.pay_items;
+  v_src     text;
+  v_formula text;
+  v_amt     numeric;
+  v_reg     uuid;
+  v_note    text;
+  v_inc     numeric := 0;
+  v_ded     numeric := 0;
+  v_reason  text;
+  v_evid    text;
+  v_olds    jsonb;
+  v_hit     int;
+  v_exp     numeric;
+  v_rby     uuid;
+  v_rat     timestamptz;
+begin
+  perform staff.require_payroll();
+  select * into v_period from staff.pay_periods where id = p_period_id for update;
+  if not found then raise exception 'pay period not found'; end if;
+  if v_period.payroll_status <> 'draft' then
+    raise exception 'งวดนี้ไม่ใช่ร่าง (%), ต้องย้อนเป็นร่างก่อนแก้ไข', v_period.payroll_status using errcode = '42501';
+  end if;
+  select * into v_prof from staff.payroll_profiles where employee_id = p_employee_id;
+  if not found then raise exception 'ยังไม่ได้ตั้งค่าผู้รับเงินของพนักงานคนนี้'; end if;
+  if jsonb_typeof(coalesce(p_lines, '[]')) <> 'array' then raise exception 'p_lines must be an array'; end if;
+
+  insert into staff.payroll_inputs as i (period_id, employee_id, days_worked, paid_holiday_days, paid_leave_days,
+    unpaid_days, unpaid_leave_hours, ot_hours, holiday_work_hours, holiday_ot_hours, holiday_worked_days, attendance_checked, note)
+  values (p_period_id, p_employee_id,
+    coalesce((p_inputs ->> 'days_worked')::numeric, 0), coalesce((p_inputs ->> 'paid_holiday_days')::numeric, 0),
+    coalesce((p_inputs ->> 'paid_leave_days')::numeric, 0), coalesce((p_inputs ->> 'unpaid_days')::numeric, 0),
+    coalesce((p_inputs ->> 'unpaid_leave_hours')::numeric, 0),
+    coalesce((p_inputs ->> 'ot_hours')::numeric, 0), coalesce((p_inputs ->> 'holiday_work_hours')::numeric, 0),
+    coalesce((p_inputs ->> 'holiday_ot_hours')::numeric, 0), coalesce((p_inputs ->> 'holiday_worked_days')::numeric, 0),
+    coalesce((p_inputs ->> 'attendance_checked')::boolean, false),
+    nullif(trim(p_inputs ->> 'note'), ''))
+  on conflict (period_id, employee_id) do update set
+    days_worked = excluded.days_worked, paid_holiday_days = excluded.paid_holiday_days,
+    paid_leave_days = excluded.paid_leave_days, unpaid_days = excluded.unpaid_days,
+    unpaid_leave_hours = excluded.unpaid_leave_hours, ot_hours = excluded.ot_hours,
+    holiday_work_hours = excluded.holiday_work_hours, holiday_ot_hours = excluded.holiday_ot_hours,
+    holiday_worked_days = excluded.holiday_worked_days,
+    attendance_checked = excluded.attendance_checked, note = excluded.note, updated_by = staff.current_employee_id();
+
+  -- Keep the previous review stamp of an unchanged manual line (same item, amount, reason and evidence).
+  select coalesce(jsonb_agg(to_jsonb(l)), '[]') into v_olds from staff.payroll_lines l
+  where l.period_id = p_period_id and l.employee_id = p_employee_id and l.source = 'manual';
+  delete from staff.payroll_lines where period_id = p_period_id and employee_id = p_employee_id;
+
+  for v_line in select * from jsonb_array_elements(coalesce(p_lines, '[]')) loop
+    select * into v_item from staff.pay_items where code = v_line ->> 'item_code' and active;
+    if not found then raise exception 'ไม่รู้จักรายการ %', v_line ->> 'item_code'; end if;
+    v_src := v_line ->> 'source';
+    v_amt := (v_line ->> 'amount')::numeric;
+    v_note := nullif(trim(v_line ->> 'note'), '');
+    v_formula := null;
+    v_reg := null;
+    v_reason := nullif(trim(v_line ->> 'review_reason'), '');
+    v_evid := nullif(trim(v_line ->> 'evidence_ref'), '');
+    v_rby := null;
+    v_rat := null;
+    if v_amt is null or v_amt < 0 or v_amt <> round(v_amt, 2) then
+      raise exception 'ยอด % ของ % ไม่ถูกต้อง', v_line ->> 'amount', v_item.name;
+    end if;
+    if v_amt = 0 and v_src <> 'register' then continue; end if;
+
+    if v_src = 'calc' then
+      if v_item.register_kind is not null then
+        raise exception '% ต้องดึงจากทะเบียน/ผลประเมินเท่านั้น ห้ามส่งเป็นยอดสูตร', v_item.name using errcode = '42501';
+      end if;
+      if v_prof.pay_group = 'security_guard' then
+        raise exception 'รปภ. ใช้ได้เฉพาะยอดที่ตรวจแล้ว (รอตรวจสูตรเฉพาะ รปภ.) ห้ามใช้สูตรพนักงานทั่วไป' using errcode = '42501';
+      end if;
+      v_formula := v_line ->> 'formula_code';
+      if v_formula is null or not (v_formula = v_item.formula_code
+          or (v_item.code = 'HOLIDAY_WORK' and v_formula in ('D1', 'D2'))
+          or (v_item.code = 'WAGE_MONTHLY' and v_formula = 'W2')) then
+        raise exception 'สูตร % ใช้กับ % ไม่ได้', v_formula, v_item.name;
+      end if;
+      if v_formula = 'W2' and not exists (select 1 from staff.formula_rules where code = 'W2'
+                                          and effective_from <= v_period.end_date) then
+        raise exception 'นโยบายลาไม่รับค่าจ้าง (W2) ยังไม่มีผลในงวดนี้' using errcode = '42501';
+      end if;
+      if not staff.formula_enabled(v_formula) or (v_item.code = 'SSO' and not staff.formula_enabled('S1')) then
+        raise exception 'สูตร % ยังไม่เปิดใช้กับเงินจริง ให้กรอกยอดที่ตรวจแล้วแทน', v_formula using errcode = '42501';
+      end if;
+      if v_formula in ('O1', 'D1', 'D2', 'O2')
+         and not (staff.formula_enabled('H1') or staff.formula_enabled('H2')) then
+        raise exception 'ต้องเปิดใช้สูตรอัตราต่อชั่วโมง (H1/H2) ก่อนคำนวณ OT' using errcode = '42501';
+      end if;
+      v_exp := staff.expected_calc_amount(v_formula, v_period, p_employee_id, v_prof.pay_basis);
+      if v_exp is null then
+        raise exception 'สูตร % ยังไม่มีการตรวจยอดฝั่งฐานข้อมูล ให้กรอกยอดที่ตรวจแล้วแทน', v_formula using errcode = '42501';
+      end if;
+      if v_exp <> v_amt then
+        raise exception 'ยอดสูตร % ของ % ไม่ตรงกับที่ระบบคำนวณ (ส่งมา % ระบบได้ %)', v_formula, v_item.name, v_amt, v_exp
+          using errcode = '23514';
+      end if;
+    elsif v_src = 'register' then
+      if v_item.register_kind is null then raise exception '% ไม่ใช่รายการจากทะเบียน', v_item.name; end if;
+      v_reg := (v_line ->> 'register_id')::uuid;
+      perform staff.check_register_line(v_item.register_kind, v_reg, p_employee_id, v_period, v_amt);
+    elsif v_src = 'manual' then
+      if v_item.register_kind is not null then
+        raise exception '% ต้องดึงจากทะเบียน แก้ยอดที่ทะเบียน', v_item.name;
+      end if;
+      if v_item.code in ('OTHER_INCOME', 'OTHER_DEDUCTION', 'WAGE_ADJUST') and v_note is null then
+        raise exception '% ต้องระบุเหตุผล', v_item.name;
+      end if;
+      if length(coalesce(v_reason, '')) < 5 or length(coalesce(v_evid, '')) < 2 then
+        raise exception 'ยอดที่กรอกเองของ % ต้องระบุเหตุผลการตรวจ (อย่างน้อย 5 ตัวอักษร) และหลักฐานอ้างอิง', v_item.name
+          using errcode = '23514';
+      end if;
+      select o.ord - 1 into v_hit from jsonb_array_elements(v_olds) with ordinality o(x, ord)
+      where o.x ->> 'item_code' = v_item.code and (o.x ->> 'amount')::numeric = v_amt
+        and o.x ->> 'review_reason' = v_reason and o.x ->> 'evidence_ref' = v_evid
+      limit 1;
+      if v_hit is not null then
+        v_rby := (v_olds -> v_hit ->> 'reviewed_by')::uuid; v_rat := (v_olds -> v_hit ->> 'reviewed_at')::timestamptz;
+        v_olds := v_olds - v_hit;
+      else
+        v_rby := staff.current_employee_id(); v_rat := now();
+      end if;
+    else
+      raise exception 'source must be calc, manual or register';
+    end if;
+
+    if v_item.code = 'DILIGENCE' and v_prof.diligence_mode <> 'eligible' then
+      raise exception 'ยังไม่ยืนยันสิทธิเบี้ยขยันของพนักงานคนนี้' using errcode = '42501';
+    end if;
+    if v_item.code = 'SSO' and v_prof.sso_mode <> 'deduct' then
+      raise exception 'ยังไม่ได้ตั้งให้หักประกันสังคมของพนักงานคนนี้';
+    end if;
+    if v_item.code in ('FUND_EMPLOYEE', 'FUND_EMPLOYER') and (v_prof.fund_mode <> 'member' or not coalesce((
+        select f.enabled from staff.fund_settings f where f.effective_from <= coalesce(v_period.pay_date, v_period.end_date)
+        order by f.effective_from desc limit 1), false)) then
+      raise exception 'กองทุนสงเคราะห์ลูกจ้างยังไม่เปิดหัก (รอบัญชียืนยันอัตราและผู้เข้าร่วม)' using errcode = '42501';
+    end if;
+
+    insert into staff.payroll_lines (period_id, employee_id, item_code, source, formula_code, quantity, rate, amount,
+      register_id, note, suggested_amount, suggested_formula, review_reason, evidence_ref, reviewed_by, reviewed_at)
+    values (p_period_id, p_employee_id, v_item.code, v_src, v_formula, (v_line ->> 'quantity')::numeric,
+      (v_line ->> 'rate')::numeric, v_amt, v_reg, v_note,
+      case when v_src = 'manual' then (v_line ->> 'suggested_amount')::numeric end,
+      case when v_src = 'manual' then nullif(v_line ->> 'suggested_formula', '') end,
+      case when v_src = 'manual' then v_reason end, case when v_src = 'manual' then v_evid end, v_rby, v_rat);
+    if v_item.kind = 'income' then v_inc := v_inc + v_amt;
+    elsif v_item.kind = 'deduction' then v_ded := v_ded + v_amt; end if;
+  end loop;
+
+  perform staff.log_payroll(p_period_id, p_employee_id, 'save', null,
+    jsonb_build_object('inputs', p_inputs, 'lines', p_lines));
+  return jsonb_build_object('income', v_inc, 'deduction', v_ded, 'net', v_inc - v_ded,
+    'warnings', case when v_inc - v_ded < 0 then jsonb_build_array('รายการหักมากกว่ารายได้') else '[]'::jsonb end);
 end
 $$;
 

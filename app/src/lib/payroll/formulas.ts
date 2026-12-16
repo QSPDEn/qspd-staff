@@ -14,7 +14,7 @@ export function dailyWage(dailyRate: number, payableDays: number): Satang {
   return roundSatang(dailyRate * payableDays)
 }
 
-/** R_DAY / S_DAY: per-person per-day rate × days actually worked (paid leave and holidays excluded). */
+/** R_DAY / S_DAY: per-person per-day rate × days actually worked, including days worked on a holiday or rest day (user, 16 Dec 2026); paid leave and paid holidays not worked are excluded. */
 export function perDayWorked(ratePerDay: number, daysWorked: number): Satang {
   return roundSatang(ratePerDay * daysWorked)
 }

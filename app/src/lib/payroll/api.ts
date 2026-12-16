@@ -23,7 +23,7 @@ export type RateRow = Rate & {
 }
 export type Formula = { code: string; title: string; status: FormulaStatus; legal_source: string | null; note: string | null; enabled_note: string | null; effective_from: string | null }
 export type InputRow = {
-  employee_id: string; days_worked: number; paid_holiday_days: number; paid_leave_days: number; unpaid_days: number; unpaid_leave_hours: number
+  employee_id: string; days_worked: number; holiday_worked_days: number; paid_holiday_days: number; paid_leave_days: number; unpaid_days: number; unpaid_leave_hours: number
   ot_hours: number; holiday_work_hours: number; holiday_ot_hours: number; attendance_checked: boolean; note: string | null
   updated_at: string; updated_by: string | null
   /** Figures of the last "ดึงจากสแกน" (null = never filled from scan). */
@@ -152,7 +152,7 @@ export async function loadDiligence(roundMonth?: string) {
 
 /** PostgREST returns numeric as string; turn numeric-looking fields into numbers. */
 const NUMERIC = new Set(['monthly_salary', 'daily_wage', 'allowance_per_day', 'skill_per_day', 'dirty_amount', 'position_amount',
-  'safety_amount', 'extras_total_w', 'days_worked', 'paid_holiday_days', 'paid_leave_days', 'unpaid_days', 'ot_hours',
+  'safety_amount', 'extras_total_w', 'days_worked', 'holiday_worked_days', 'paid_holiday_days', 'paid_leave_days', 'unpaid_days', 'ot_hours',
   'holiday_work_hours', 'holiday_ot_hours', 'unpaid_leave_hours', 'sso_base', 'fund_base', 'fund_employee', 'fund_employer', 'employee_total', 'employer_total', 'quantity', 'rate', 'amount', 'suggested_amount', 'net_due', 'paid_amount', 'difference', 'prev_base',
   'prev_sso', 'income', 'sso', 'tax', 'fund_employee', 'principal', 'installment_amount', 'balance'])
 export function numify<T>(r: T): T {

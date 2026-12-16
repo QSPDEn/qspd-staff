@@ -3,7 +3,7 @@
 // so the screen can say "จากสแกน" or "แก้โดย HR". Nothing here creates absences or deductions.
 
 /** Units the scan can propose. Everything else on the worksheet is typed by payroll. */
-export const SCAN_FIELDS = ['days_worked', 'ot_hours', 'holiday_work_hours', 'holiday_ot_hours'] as const
+export const SCAN_FIELDS = ['days_worked', 'holiday_worked_days', 'ot_hours', 'holiday_work_hours', 'holiday_ot_hours'] as const
 export type ScanField = (typeof SCAN_FIELDS)[number]
 
 export type ScanProposal = {
@@ -74,7 +74,7 @@ export type ApplyResult = {
 }
 
 export const FIELD_LABEL: Record<ScanField, string> = {
-  days_worked: 'วันมาทำงาน', ot_hours: 'ชม. OT', holiday_work_hours: 'ชม. ทำงานวันหยุด', holiday_ot_hours: 'ชม. OT วันหยุด',
+  days_worked: 'วันมาทำงาน', holiday_worked_days: 'วันทำงานวันหยุด', ot_hours: 'ชม. OT', holiday_work_hours: 'ชม. ทำงานวันหยุด', holiday_ot_hours: 'ชม. OT วันหยุด',
 }
 
 /** One Thai sentence summing up a fill, for the message bar. */

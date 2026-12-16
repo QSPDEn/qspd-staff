@@ -70,6 +70,8 @@ insert into staff.payroll_profiles (employee_id, pay_group, pay_basis, sso_mode,
 select id, case when employee_code = '98000012' then 'security_guard' else 'general' end,
   case when employee_code = '98000010' then 'daily' when employee_code = '98000012' then 'manual' else 'monthly' end, 'none', 'none'
 from staff.employees where employee_code in ('98000010', '98000011', '98000012', '98000013');
+insert into staff.pay_rates (employee_id, effective_from, daily_wage, allowance_per_day, skill_per_day, source)
+select id, '2010-01-01', 400, 40, 10, 'synthetic' from staff.employees where employee_code = '98000010';
 insert into staff.pay_periods (name, period_type, start_date, end_date, pay_date)
 values ('T 26 Nov-10 Dec', 'custom', '2015-11-26', '2015-12-10', '2015-12-16');
 set role authenticated;
@@ -119,13 +121,14 @@ select pg_temp.eq((select (staff.apply_scan_to_payroll((select id from staff.pay
 select pg_temp.eq((pg_temp.inp('98000012')).id, null::uuid, 'guard has no automatic units');
 select pg_temp.eq((pg_temp.inp('98000010')).days_worked, 2::numeric, 'daily filled days');
 select pg_temp.eq((pg_temp.inp('98000010')).unpaid_days, 0::numeric, 'no-scan is not unpaid');
+select pg_temp.eq((pg_temp.inp('98000010')).holiday_worked_days, 2::numeric, 'holiday + Sunday worked = 2 holiday days');
 select pg_temp.eq((select count(*) from staff.day_statuses where employee_id in (select id from emp where employee_code like '980000%'))::int, 0, 'apply never writes day statuses');
 select pg_temp.eq((select count(*) from staff.payroll_lines where employee_id in (select id from emp where employee_code like '980000%'))::int, 0, 'apply never writes money lines');
 
 -- HR edits one figure, then a corrected file changes the scan; the edit is kept and reported.
 select staff.save_payroll_employee((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'),
   (select id from emp where employee_code = '98000010'),
-  jsonb_build_object('days_worked', 4, 'ot_hours', 1, 'holiday_work_hours', 11, 'holiday_ot_hours', 1.5, 'note', 'นับ 28 พ.ย. ตามใบลงเวลา'), '[]');
+  jsonb_build_object('days_worked', 4, 'holiday_worked_days', 2, 'ot_hours', 1, 'holiday_work_hours', 11, 'holiday_ot_hours', 1.5, 'note', 'นับ 28 พ.ย. ตามใบลงเวลา'), '[]');
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b1');
 select pg_temp.eq((pg_temp.imp('f2', jsonb_build_array(
   pg_temp.rep(3, '98000011', '2015-12-01', '08:20', '17:30'),
@@ -161,6 +164,17 @@ select pg_temp.as_user('00000000-0000-0000-0000-0000000000b2');
 select staff.apply_scan_to_payroll((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'),
   array[(select id from emp where employee_code = '98000011')]);
 select pg_temp.eq(pg_temp.issue('98000011', 'units_after_lines'), true, 'issue: units changed after lines');
+
+-- Days worked on holidays earn allowance/skill per day (user, 16 Dec 2026): R_DAY = rate × (days + holiday days).
+select pg_temp.expect_error($$select staff.save_payroll_employee((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'),
+  (select id from emp where employee_code = '98000010'), to_jsonb(pg_temp.inp('98000010')),
+  jsonb_build_array(jsonb_build_object('item_code', 'ALLOWANCE', 'source', 'calc', 'formula_code', 'R_DAY', 'amount', 160)))$$, 'ไม่ตรงกับที่ระบบคำนวณ');
+select staff.save_payroll_employee((select id from staff.pay_periods where name = 'T 26 Nov-10 Dec'),
+  (select id from emp where employee_code = '98000010'), to_jsonb(pg_temp.inp('98000010')),
+  jsonb_build_array(jsonb_build_object('item_code', 'ALLOWANCE', 'source', 'calc', 'formula_code', 'R_DAY', 'amount', 240)));
+select pg_temp.eq((pg_temp.inp('98000010')).holiday_worked_days, 2::numeric, 'save keeps holiday days');
+select pg_temp.eq((select amount from staff.payroll_lines where item_code = 'ALLOWANCE'
+  and employee_id = (select id from emp where employee_code = '98000010')), 240::numeric, 'allowance 40 × (4 + 2)');
 
 -- Mark days worked: only 'worked' on days with both scans, never over HR's own status.
 select pg_temp.as_user('00000000-0000-0000-0000-0000000000b1');

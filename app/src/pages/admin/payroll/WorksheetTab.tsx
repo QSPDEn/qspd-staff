@@ -24,7 +24,7 @@ type Regs = Awaited<ReturnType<typeof loadRegisters>>
 
 const baht = (n: number) => fmtBaht(toSatang(n))
 const INPUT_LABEL: [keyof Inputs, string][] = [
-  ['days_worked', 'วันมาทำงาน'], ['paid_holiday_days', 'วันหยุดที่ได้ค่าจ้าง'], ['paid_leave_days', 'วันลาที่ได้ค่าจ้าง'],
+  ['days_worked', 'วันมาทำงาน'], ['holiday_worked_days', 'วันทำงานวันหยุด (นับเบี้ยเลี้ยง/ค่าทักษะ)'], ['paid_holiday_days', 'วันหยุดที่ได้ค่าจ้าง'], ['paid_leave_days', 'วันลาที่ได้ค่าจ้าง'],
   ['unpaid_days', 'วันลา/ขาดไม่รับค่าจ้าง (รายวัน)'], ['unpaid_leave_hours', 'ชม.ลาไม่รับค่าจ้างที่อนุมัติ (รายเดือน)'], ['ot_hours', 'ชม. OT วันทำงาน'], ['holiday_work_hours', 'ชม. ทำงานวันหยุด'],
   ['holiday_ot_hours', 'ชม. OT วันหยุด'],
 ]
@@ -432,7 +432,7 @@ function EmployeePanel({ empId, scanNow, base, period, data, regs, dil, formulas
 }
 
 function pick(r: InputRow): Inputs {
-  return { days_worked: r.days_worked, paid_holiday_days: r.paid_holiday_days, paid_leave_days: r.paid_leave_days, unpaid_days: r.unpaid_days,
+  return { days_worked: r.days_worked, holiday_worked_days: r.holiday_worked_days ?? 0, paid_holiday_days: r.paid_holiday_days, paid_leave_days: r.paid_leave_days, unpaid_days: r.unpaid_days,
     unpaid_leave_hours: r.unpaid_leave_hours, ot_hours: r.ot_hours, holiday_work_hours: r.holiday_work_hours, holiday_ot_hours: r.holiday_ot_hours }
 }
 function safeSatang(s: string): number {
