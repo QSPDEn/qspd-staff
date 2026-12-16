@@ -79,7 +79,7 @@ export function SettingsPage() {
     load()
   }
 
-  if (!settings) return <main>{msg && <p className="error">{msg.text}</p>}</main>
+  if (!settings) return <main className="wide">{msg && <p className="error">{msg.text}</p>}</main>
   return (
     <main className="wide">
       <h1>ตั้งค่าระบบ</h1>

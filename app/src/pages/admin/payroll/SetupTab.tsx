@@ -73,10 +73,10 @@ export function SetupTab({ base, isAdmin, reloadBase }: { base: Base; isAdmin: b
               <tr key={p.id}><td>{p.employee_code}</td><td>{p.full_name}</td>
                 <td>{sel('pay_group', [['general', 'ทั่วไป'], ['security_guard', 'รปภ.'], ['contractor', 'ผู้รับเหมา'], ['intern', 'นักศึกษาฝึกงาน'], ['other', 'อื่นๆ']])}</td>
                 <td>{sel('pay_basis', [['monthly', 'รายเดือน'], ['daily', 'รายวัน'], ['manual', 'กรอกเอง']])}</td>
-                <td>{pr && DOW.map((d, i) => {
+                <td>{pr && <div className="days">{DOW.map((d, i) => {
                   const days = pr.rest_weekdays ?? [base.restDow]
                   return <label key={i} className="check"><input type="checkbox" checked={days.includes(i)} onChange={(e) => saveProfile(p.id, { rest_weekdays: e.target.checked ? [...days, i].sort() : days.filter((x) => x !== i) })} />{d}</label>
-                })}</td>
+                })}</div>}</td>
                 <td>{pr && <select value={pr.holiday_pay_entitled === null ? '' : String(pr.holiday_pay_entitled)} onChange={(e) => saveProfile(p.id, { holiday_pay_entitled: e.target.value === '' ? null : e.target.value === 'true' })}>
                   <option value="">รอยืนยัน</option><option value="true">มีสิทธิ (D1)</option><option value="false">ไม่มีสิทธิ (D2)</option></select>}</td>
                 <td>{sel('sso_mode', [['unconfirmed', 'รอยืนยัน'], ['deduct', 'หัก'], ['none', 'ไม่หัก']])}</td>
